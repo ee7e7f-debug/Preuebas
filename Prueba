@@ -13,7 +13,7 @@ local httpService = game:GetService("HttpService")
 local lp = players.LocalPlayer
 
 -- Auto-ejecución al cambiar de servidor mediante URL raw
-local rawScriptUrl = "https://raw.githubusercontent.com/ee7e7f-debug/Script-/refs/heads/main/Script"
+local rawScriptUrl = "https://raw.githubusercontent.com/ee7e7f-debug/Preuebas/refs/heads/main/Prueba"
 local autoQueueOnTeleportEnabled = true
 local queuedForTeleport = false
 local selfSourceCode = nil
@@ -349,16 +349,38 @@ local autoBuySugarStarAuraEnabled = false
 local autoBuyFestiveTraitEnabled = false
 local pendingRestockBuyWindow = false
 
--- Variables del Reductor de Efectos y de Jugadores
+-- Variables del Reductor de Efectos, Auras y Jugadores
 local reduceEffectsEnabled = false
+local hideAurasEnabled = false
 local hidePlayersEnabled = false
 local savedEffectStates = {}
 local savedPartVisualStates = {}
 local savedLightingState = nil
 local savedTerrainWaterState = nil
+local savedAuraVisualStates = {}
+local auraWatchConnections = {}
 local hiddenPlayerVisualStates = {}
 local effectDescendantAddedConn = nil
 local playerHideConnections = {}
+
+local auraKeywords = {
+	"aura",
+	"ascension",
+	"festive",
+	"star",
+	"halo",
+	"ring",
+	"orbit",
+	"glow",
+	"fx",
+	"effect",
+	"trail",
+	"sparkle",
+	"flame",
+	"fire",
+	"wing",
+	"wings",
+}
 
 local rarityRankNames = {
 	[1] = "Common Boss",
@@ -426,7 +448,7 @@ local xmasBossStatusLabel = xmasBossTab:AddLabel("Christmas Boss: Waiting...")
 local xmasBossHpLabel = xmasBossTab:AddLabel("HP: -- / --")
 local autoBuyStatusLabel = autoBuyTab:AddLabel("Active: None")
 local repRebirthStatusLabel = repRebirthTab:AddLabel("Rebirth: OFF | Fast Rep: OFF")
-local fpsReducerStatusLabel = fpsReducerTab:AddLabel("Effects Reducer: OFF | Hide Players: OFF")
+local fpsReducerStatusLabel = fpsReducerTab:AddLabel("Effects: OFF | Auras: OFF | Players: OFF")
 
 local lastBossStatus = ""
 local lastBossHp = ""
@@ -502,8 +524,9 @@ local function updateFpsReducerStatusLabel()
 	setLabelIfChanged(
 		fpsReducerStatusLabel,
 		"fpsReducer",
-		"Effects Reducer: " .. (reduceEffectsEnabled and "ON" or "OFF")
-			.. " | Hide Players: " .. (hidePlayersEnabled and "ON" or "OFF")
+		"Effects: " .. (reduceEffectsEnabled and "ON" or "OFF")
+			.. " | Auras: " .. (hideAurasEnabled and "ON" or "OFF")
+			.. " | Players: " .. (hidePlayersEnabled and "ON" or "OFF")
 	)
 end
 
@@ -535,11 +558,194 @@ local function updateRepRebirthStatus()
 end
 
 -- =====================================================================
--- REDUCTOR DE EFECTOS / TEXTURAS Y OCULTADOR DE JUGADORES
+-- REDUCTOR DE EFECTOS / TEXTURAS, AURAS Y OCULTADOR DE JUGADORES
 -- =====================================================================
 local function isPartOfLocalCharacter(inst)
 	local char = lp.Character
 	return char ~= nil and (inst == char or inst:IsDescendantOf(char))
+end
+
+local function looksLikeAuraInstance(inst)
+	if not inst then return false end
+
+	local cur = inst
+	while cur and cur ~= workspace and cur ~= players do
+		local nameLower = string.lower(cur.Name or "")
+		for _, kw in ipairs(auraKeywords) do
+			if string.find(nameLower, kw, 1, true) then
+				return true
+			end
+		end
+		cur = cur.Parent
+	end
+
+	return false
+end
+
+local function isCharacterBodyPart(inst)
+	if not inst or not inst:IsA("BasePart") then return false end
+	local nameLower = string.lower(inst.Name or "")
+	return nameLower == "head"
+		or nameLower == "humanoidrootpart"
+		or nameLower == "uppertorso"
+		or nameLower == "lowertorso"
+		or nameLower == "torso"
+		or nameLower == "leftupperarm"
+		or nameLower == "leftlowerarm"
+		or nameLower == "lefthand"
+		or nameLower == "leftarm"
+		or nameLower == "rightupperarm"
+		or nameLower == "rightlowerarm"
+		or nameLower == "righthand"
+		or nameLower == "rightarm"
+		or nameLower == "leftupperleg"
+		or nameLower == "leftlowerleg"
+		or nameLower == "leftfoot"
+		or nameLower == "leftleg"
+		or nameLower == "rightupperleg"
+		or nameLower == "rightlowerleg"
+		or nameLower == "rightfoot"
+		or nameLower == "rightleg"
+end
+
+local function hideSingleAuraObject(inst)
+	if not hideAurasEnabled or scriptDestroyed or not inst then return end
+
+	pcall(function()
+		if inst:IsA("Highlight") then
+			if savedAuraVisualStates[inst] == nil then
+				savedAuraVisualStates[inst] = { Enabled = inst.Enabled }
+			end
+			inst.Enabled = false
+		elseif inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
+			if looksLikeAuraInstance(inst) then
+				if savedAuraVisualStates[inst] == nil then
+					savedAuraVisualStates[inst] = { Enabled = inst.Enabled }
+				end
+				inst.Enabled = false
+			end
+		elseif inst:IsA("ParticleEmitter")
+			or inst:IsA("Trail")
+			or inst:IsA("Beam")
+			or inst:IsA("Fire")
+			or inst:IsA("Smoke")
+			or inst:IsA("Sparkles")
+			or inst:IsA("PointLight")
+			or inst:IsA("SpotLight")
+			or inst:IsA("SurfaceLight") then
+			if savedAuraVisualStates[inst] == nil then
+				savedAuraVisualStates[inst] = { Enabled = inst.Enabled }
+			end
+			inst.Enabled = false
+		elseif inst:IsA("Decal") or inst:IsA("Texture") then
+			if looksLikeAuraInstance(inst) then
+				if savedAuraVisualStates[inst] == nil then
+					savedAuraVisualStates[inst] = { Transparency = inst.Transparency }
+				end
+				inst.Transparency = 1
+			end
+		elseif inst:IsA("BasePart") then
+			if not isCharacterBodyPart(inst) and (looksLikeAuraInstance(inst) or inst.Transparency > 0.05) then
+				if savedAuraVisualStates[inst] == nil then
+					savedAuraVisualStates[inst] = {
+						Transparency = inst.Transparency,
+						LocalTransparencyModifier = inst.LocalTransparencyModifier,
+						CastShadow = inst.CastShadow,
+					}
+				end
+				inst.Transparency = 1
+				inst.LocalTransparencyModifier = 1
+				inst.CastShadow = false
+			end
+		end
+	end)
+end
+
+local function scanCharacterForAuras(char)
+	if not char or not hideAurasEnabled or scriptDestroyed then return end
+	for _, desc in ipairs(char:GetDescendants()) do
+		hideSingleAuraObject(desc)
+	end
+end
+
+local function clearAuraWatchConnections()
+	for i = #auraWatchConnections, 1, -1 do
+		local conn = auraWatchConnections[i]
+		pcall(function()
+			if conn then conn:Disconnect() end
+		end)
+		auraWatchConnections[i] = nil
+	end
+end
+
+local function restoreAuraVisuals()
+	for inst, data in pairs(savedAuraVisualStates) do
+		pcall(function()
+			if inst and inst.Parent then
+				if data.Enabled ~= nil then
+					inst.Enabled = data.Enabled
+				end
+				if data.Transparency ~= nil and (inst:IsA("BasePart") or inst:IsA("Decal") or inst:IsA("Texture")) then
+					inst.Transparency = data.Transparency
+				end
+				if data.LocalTransparencyModifier ~= nil and inst:IsA("BasePart") then
+					inst.LocalTransparencyModifier = data.LocalTransparencyModifier
+				end
+				if data.CastShadow ~= nil and inst:IsA("BasePart") then
+					inst.CastShadow = data.CastShadow
+				end
+			end
+		end)
+		savedAuraVisualStates[inst] = nil
+	end
+end
+
+local function bindAuraWatchersForPlayer(plr)
+	if not plr then return end
+	if plr.Character then
+		scanCharacterForAuras(plr.Character)
+		table.insert(auraWatchConnections, plr.Character.DescendantAdded:Connect(function(desc)
+			if not hideAurasEnabled or scriptDestroyed then return end
+			hideSingleAuraObject(desc)
+		end))
+	end
+
+	table.insert(auraWatchConnections, plr.CharacterAdded:Connect(function(newChar)
+		if not hideAurasEnabled or scriptDestroyed then return end
+		task.defer(function()
+			scanCharacterForAuras(newChar)
+		end)
+		table.insert(auraWatchConnections, newChar.DescendantAdded:Connect(function(desc)
+			if not hideAurasEnabled or scriptDestroyed then return end
+			hideSingleAuraObject(desc)
+		end))
+	end))
+end
+
+local function setHideAurasState(enabled)
+	hideAurasEnabled = enabled and not scriptDestroyed
+	updateFpsReducerStatusLabel()
+	clearAuraWatchConnections()
+
+	if hideAurasEnabled then
+		for _, plr in ipairs(players:GetPlayers()) do
+			bindAuraWatchersForPlayer(plr)
+		end
+
+		table.insert(auraWatchConnections, players.PlayerAdded:Connect(function(newPlr)
+			if not hideAurasEnabled or scriptDestroyed then return end
+			bindAuraWatchersForPlayer(newPlr)
+		end))
+
+		table.insert(auraWatchConnections, workspace.DescendantAdded:Connect(function(desc)
+			if not hideAurasEnabled or scriptDestroyed then return end
+			if looksLikeAuraInstance(desc) then
+				hideSingleAuraObject(desc)
+			end
+		end))
+	else
+		restoreAuraVisuals()
+	end
 end
 
 local function applyLowEffectToInstance(inst)
@@ -576,17 +782,6 @@ local function applyLowEffectToInstance(inst)
 				savedPartVisualStates[inst] = { Transparency = inst.Transparency }
 			end
 			inst.Transparency = 1
-		elseif inst:IsA("BasePart") then
-			if not savedPartVisualStates[inst] then
-				savedPartVisualStates[inst] = {
-					Material = inst.Material,
-					Reflectance = inst.Reflectance,
-					CastShadow = inst.CastShadow,
-				}
-			end
-			inst.Material = Enum.Material.SmoothPlastic
-			inst.Reflectance = 0
-			inst.CastShadow = false
 		elseif inst:IsA("MeshPart") then
 			if not savedPartVisualStates[inst] then
 				savedPartVisualStates[inst] = {
@@ -600,6 +795,17 @@ local function applyLowEffectToInstance(inst)
 			inst.Reflectance = 0
 			inst.CastShadow = false
 			inst.TextureID = ""
+		elseif inst:IsA("BasePart") then
+			if not savedPartVisualStates[inst] then
+				savedPartVisualStates[inst] = {
+					Material = inst.Material,
+					Reflectance = inst.Reflectance,
+					CastShadow = inst.CastShadow,
+				}
+			end
+			inst.Material = Enum.Material.SmoothPlastic
+			inst.Reflectance = 0
+			inst.CastShadow = false
 		end
 	end)
 end
@@ -2384,11 +2590,16 @@ autoBuyTab:AddSwitch("Festive Trait", function(state)
 end)
 
 -- =====================================================================
--- APARTADO EXCLUSIVO: FPS & LAG REDUCER (EFECTOS + JUGADORES)
+-- APARTADO EXCLUSIVO: FPS & LAG REDUCER (EFECTOS + AURAS + JUGADORES)
 -- =====================================================================
 fpsReducerTab:AddSwitch("Reduce Effects & Textures", function(state)
 	if scriptDestroyed then return end
 	setEffectsReducerState(state)
+end)
+
+fpsReducerTab:AddSwitch("Hide Auras & Effects", function(state)
+	if scriptDestroyed then return end
+	setHideAurasState(state)
 end)
 
 fpsReducerTab:AddSwitch("Hide Other Players", function(state)
@@ -2406,6 +2617,7 @@ local hubKeywords = {
 	"auto buy",
 	"fps & lag reducer",
 	"reduce effects & textures",
+	"hide auras & effects",
 	"hide other players",
 	"sugar star ascension aura",
 	"festive trait",
@@ -2534,6 +2746,9 @@ local function closeScriptCompletely()
 
 	if reduceEffectsEnabled then
 		setEffectsReducerState(false)
+	end
+	if hideAurasEnabled then
+		setHideAurasState(false)
 	end
 	if hidePlayersEnabled then
 		setHidePlayersState(false)
