@@ -371,10 +371,9 @@ local autoBuySugarStarAuraEnabled = false
 local autoBuyFestiveTraitEnabled = false
 local pendingRestockBuyWindow = false
 
--- Variables de FPS, Auras y Jugadores
+-- Variables de FPS y Auras
 local reduceEffectsEnabled = false
 local hideAurasEnabled = false
-local hidePlayersEnabled = false
 local savedEffectStates = {}
 local savedPartVisualStates = {}
 local savedLightingState = nil
@@ -382,15 +381,18 @@ local savedTerrainWaterState = nil
 local savedAuraVisualStates = {}
 local auraWatchConnections = {}
 local auraEnforceLoopConn = nil
-local hiddenPlayerVisualStates = {}
 local effectDescendantAddedConn = nil
-local playerHideConnections = {}
-local playerEnforceLoopConn = nil
 
 local auraKeywords = {
 	"aura", "ascension", "festive", "star", "halo", "ring",
 	"orbit", "glow", "fx", "effect", "trail", "sparkle",
 	"flame", "fire", "wing", "wings", "orb", "beam",
+	"chocomelt", "choco", "crumble", "crumbs", "toastyhaze", "haze",
+	"mothership", "reactor", "lightning", "pumpkin", "shockwave",
+	"swirls", "swirl", "frost", "motes", "bodytint", "bodyglow",
+	"tint", "peppermint", "parade", "liftingstreak", "streak",
+	"sweatpart", "sweat", "airpart", "air", "rib00", "rib01", "rib02",
+	"ribbon", "glint", "dots", "black", "red", "vfx"
 }
 
 local rarityRankNames = {
@@ -446,7 +448,7 @@ local xmasBossStatusLabel = safeAddLabel(xmasBossTab, "Christmas Boss: Waiting..
 local xmasBossHpLabel = safeAddLabel(xmasBossTab, "HP: -- / --")
 local autoBuyStatusLabel = safeAddLabel(autoBuyTab, "Active: None")
 local repRebirthStatusLabel = safeAddLabel(repRebirthTab, "Rebirth: OFF | Fast Rep: OFF")
-local fpsReducerStatusLabel = safeAddLabel(fpsReducerTab, "Effects: OFF | Auras: OFF | Players: OFF")
+local fpsReducerStatusLabel = safeAddLabel(fpsReducerTab, "Effects: OFF | Auras: OFF")
 
 local labelCache = {}
 
@@ -477,7 +479,6 @@ local function updateFpsReducerStatusLabel()
 		"fpsReducer",
 		"Effects: " .. (reduceEffectsEnabled and "ON" or "OFF")
 			.. " | Auras: " .. (hideAurasEnabled and "ON" or "OFF")
-			.. " | Players: " .. (hidePlayersEnabled and "ON" or "OFF")
 	)
 end
 
@@ -505,7 +506,7 @@ local function updateRepRebirthStatus()
 end
 
 -- =====================================================================
--- REDUCTOR DE EFECTOS, AURAS Y OCULTADOR DE JUGADORES (BAJO CONSUMO)
+-- REDUCTOR DE EFECTOS Y QUITAR EFECTOS DE AURAS (BAJO CONSUMO)
 -- =====================================================================
 local function isPartOfLocalCharacter(inst)
 	local char = lp.Character
@@ -514,6 +515,9 @@ end
 
 local function looksLikeAuraInstance(inst)
 	if not inst then return false end
+	if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") or inst:IsA("Highlight") then
+		return true
+	end
 	local cur = inst
 	local steps = 0
 	while cur and cur ~= workspace and cur ~= players and steps < 12 do
@@ -571,7 +575,7 @@ local function hideSingleAuraObject(inst)
 				inst.Transparency = 1
 			end
 		elseif inst:IsA("BasePart") then
-			if not isCharacterBodyPart(inst) and (looksLikeAuraInstance(inst) or inst.Transparency > 0.05) then
+			if not isCharacterBodyPart(inst) and looksLikeAuraInstance(inst) then
 				if savedAuraVisualStates[inst] == nil then
 					savedAuraVisualStates[inst] = {
 						Transparency = inst.Transparency,
@@ -667,7 +671,7 @@ local function setHideAurasState(enabled)
 
 		table.insert(auraWatchConnections, workspace.DescendantAdded:Connect(function(desc)
 			if not hideAurasEnabled or scriptDestroyed then return end
-			if looksLikeAuraInstance(desc) or desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") or desc:IsA("Highlight") then
+			if looksLikeAuraInstance(desc) then
 				hideSingleAuraObject(desc)
 			end
 		end))
@@ -844,145 +848,6 @@ local function setEffectsReducerState(enabled)
 			end)
 			savedPartVisualStates[inst] = nil
 		end
-	end
-end
-
-local function hideSingleCharacterObject(inst)
-	if not hidePlayersEnabled or scriptDestroyed or not inst then return end
-	pcall(function()
-		if inst:IsA("BasePart") then
-			if not hiddenPlayerVisualStates[inst] then
-				hiddenPlayerVisualStates[inst] = {
-					LocalTransparencyModifier = inst.LocalTransparencyModifier,
-					CastShadow = inst.CastShadow,
-				}
-			end
-			inst.LocalTransparencyModifier = 1
-			inst.CastShadow = false
-		elseif inst:IsA("Decal") or inst:IsA("Texture") then
-			if not hiddenPlayerVisualStates[inst] then
-				hiddenPlayerVisualStates[inst] = { Transparency = inst.Transparency }
-			end
-			inst.Transparency = 1
-		elseif inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam")
-			or inst:IsA("Fire") or inst:IsA("Smoke") or inst:IsA("Sparkles")
-			or inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight")
-			or inst:IsA("Highlight") or inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
-			if not hiddenPlayerVisualStates[inst] then
-				hiddenPlayerVisualStates[inst] = { Enabled = inst.Enabled }
-			end
-			inst.Enabled = false
-		end
-	end)
-end
-
-local function applyHideToOtherPlayer(plr)
-	if not hidePlayersEnabled or scriptDestroyed or not plr or plr == lp then return end
-	local char = plr.Character
-	if not char then return end
-	for _, desc in ipairs(char:GetDescendants()) do
-		hideSingleCharacterObject(desc)
-	end
-end
-
-local function restoreHiddenPlayersVisuals()
-	for inst, data in pairs(hiddenPlayerVisualStates) do
-		pcall(function()
-			if inst and inst.Parent then
-				if data.LocalTransparencyModifier ~= nil and inst:IsA("BasePart") then
-					inst.LocalTransparencyModifier = data.LocalTransparencyModifier
-				end
-				if data.CastShadow ~= nil and inst:IsA("BasePart") then
-					inst.CastShadow = data.CastShadow
-				end
-				if data.Transparency ~= nil and (inst:IsA("Decal") or inst:IsA("Texture")) then
-					inst.Transparency = data.Transparency
-				end
-				if data.Enabled ~= nil then
-					inst.Enabled = data.Enabled
-				end
-			end
-		end)
-		hiddenPlayerVisualStates[inst] = nil
-	end
-end
-
-local function disconnectPlayerHideListeners()
-	if playerEnforceLoopConn then
-		pcall(function() playerEnforceLoopConn:Disconnect() end)
-		playerEnforceLoopConn = nil
-	end
-	for i = #playerHideConnections, 1, -1 do
-		local conn = playerHideConnections[i]
-		pcall(function()
-			if conn then conn:Disconnect() end
-		end)
-		playerHideConnections[i] = nil
-	end
-end
-
-local function bindPlayerHideListeners(plr)
-	if not plr or plr == lp then return end
-	local c1 = plr.CharacterAdded:Connect(function(newChar)
-		if not hidePlayersEnabled or scriptDestroyed then return end
-		task.defer(function()
-			if not hidePlayersEnabled or scriptDestroyed or not newChar then return end
-			for _, desc in ipairs(newChar:GetDescendants()) do
-				hideSingleCharacterObject(desc)
-			end
-		end)
-		local cDesc = newChar.DescendantAdded:Connect(function(desc)
-			if not hidePlayersEnabled or scriptDestroyed then return end
-			hideSingleCharacterObject(desc)
-		end)
-		table.insert(playerHideConnections, cDesc)
-	end)
-	table.insert(playerHideConnections, c1)
-
-	if plr.Character then
-		local cExisting = plr.Character.DescendantAdded:Connect(function(desc)
-			if not hidePlayersEnabled or scriptDestroyed then return end
-			hideSingleCharacterObject(desc)
-		end)
-		table.insert(playerHideConnections, cExisting)
-	end
-end
-
-local function setHidePlayersState(enabled)
-	hidePlayersEnabled = (enabled == true) and not scriptDestroyed
-	updateFpsReducerStatusLabel()
-	disconnectPlayerHideListeners()
-
-	if hidePlayersEnabled then
-		for _, plr in ipairs(players:GetPlayers()) do
-			if plr ~= lp then
-				applyHideToOtherPlayer(plr)
-				bindPlayerHideListeners(plr)
-			end
-		end
-
-		local addedConn = players.PlayerAdded:Connect(function(newPlr)
-			if not hidePlayersEnabled or scriptDestroyed then return end
-			bindPlayerHideListeners(newPlr)
-			applyHideToOtherPlayer(newPlr)
-		end)
-		table.insert(playerHideConnections, addedConn)
-
-		local lastPlayerScan = 0
-		playerEnforceLoopConn = runService.Heartbeat:Connect(function()
-			if not hidePlayersEnabled or scriptDestroyed then return end
-			local now = os.clock()
-			if (now - lastPlayerScan) >= 0.4 then
-				lastPlayerScan = now
-				for _, plr in ipairs(players:GetPlayers()) do
-					if plr ~= lp and plr.Character then
-						applyHideToOtherPlayer(plr)
-					end
-				end
-			end
-		end)
-	else
-		restoreHiddenPlayersVisuals()
 	end
 end
 
@@ -2260,18 +2125,13 @@ safeAddSwitch(fpsReducerTab, "Hide Auras & Effects", function(state)
 	setHideAurasState(state)
 end)
 
-safeAddSwitch(fpsReducerTab, "Hide Other Players", function(state)
-	if scriptDestroyed then return end
-	setHidePlayersState(state)
-end)
-
 -- =====================================================================
 -- CIERRE LIMPIO DEL SCRIPT
 -- =====================================================================
 local hubKeywords = {
 	"boss & utility hub", "auto boss", "christmas boss", "auto buy",
 	"fps & lag reducer", "reduce effects & textures", "hide auras & effects",
-	"hide other players", "sugar star ascension aura", "festive trait",
+	"sugar star ascension aura", "festive trait",
 	"candy cane shop reset", "select christmas boss", "noclip boss chests",
 	"auto claim boss chest", "fast farm & rebirth", "fly speed controller",
 	"reps/s controller", "close script", "auto rebirth (silent)",
@@ -2373,7 +2233,6 @@ local function closeScriptCompletely()
 
 	if reduceEffectsEnabled then setEffectsReducerState(false) end
 	if hideAurasEnabled then setHideAurasState(false) end
-	if hidePlayersEnabled then setHidePlayersState(false) end
 
 	if bossTpConnection then pcall(function() bossTpConnection:Disconnect() end); bossTpConnection = nil end
 	if xmasBossTpConnection then pcall(function() xmasBossTpConnection:Disconnect() end); xmasBossTpConnection = nil end
@@ -2497,9 +2356,4 @@ trackThread(task.spawn(function()
 		task.wait(0.2)
 	end
 end))
-end
-
-local okMain, errMain = pcall(main)
-if not okMain then
-	warn("[Boss & Utility Hub] Error de ejecución: " .. tostring(errMain))
 end
