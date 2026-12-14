@@ -48,6 +48,7 @@ local hubTrackedInstances = {}
 -- Variables de optimización FPS (Texturas, Auras y Jugadores)
 local lowTexturesEnabled = false
 local disableAurasEnabled = false
+local includeOwnCharacterAuras = false
 local hideOtherPlayersEnabled = false
 local savedTextureDecals = {}
 local savedTextureParts = {}
@@ -426,7 +427,7 @@ local xmasBossStatusLabel = xmasBossTab:AddLabel("Christmas Boss: Waiting...")
 local xmasBossHpLabel = xmasBossTab:AddLabel("HP: -- / --")
 local autoBuyStatusLabel = autoBuyTab:AddLabel("Active: None")
 local repRebirthStatusLabel = repRebirthTab:AddLabel("Rebirth: OFF | Fast Rep: OFF")
-local fpsStatusLabel = fpsTab:AddLabel("Textures: OFF | Auras: OFF | Players: Visible")
+local fpsStatusLabel = fpsTab:AddLabel("Textures: ON | Auras: ON (Self: OFF) | Players: Visible")
 
 local lastBossStatus = ""
 local lastBossHp = ""
@@ -504,6 +505,7 @@ local function updateFpsSummaryLabel()
 		"fpsStatus",
 		"Textures: " .. (lowTexturesEnabled and "Low" or "ON")
 			.. " | Auras: " .. (disableAurasEnabled and "OFF" or "ON")
+			.. " (Self: " .. (includeOwnCharacterAuras and "ON" or "OFF") .. ")"
 			.. " | Players: " .. (hideOtherPlayersEnabled and "Hidden" or "Visible")
 	)
 end
@@ -540,6 +542,18 @@ end
 -- =====================================================================
 local function isAuraEffectInstance(inst)
 	return inst and (inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam"))
+end
+
+local function canAffectAuraInstance(inst)
+	if not inst or not isAuraEffectInstance(inst) then
+		return false
+	end
+	local char = lp.Character
+	local isOwn = char ~= nil and (inst == char or inst:IsDescendantOf(char))
+	if isOwn and not includeOwnCharacterAuras then
+		return false
+	end
+	return true
 end
 
 local function getOtherPlayerFromDescendant(inst)
@@ -612,9 +626,8 @@ local function setLowTexturesState(enabled)
 end
 
 local function applyDisableAuraToInstance(inst)
-	if not disableAurasEnabled or scriptDestroyed or not isAuraEffectInstance(inst) then return end
-	local plr = getOtherPlayerFromDescendant(inst)
-	if not plr then return end
+	if not disableAurasEnabled or scriptDestroyed then return end
+	if not canAffectAuraInstance(inst) then return end
 
 	pcall(function()
 		if savedAuraEffects[inst] == nil then
@@ -632,11 +645,9 @@ local function setDisableAurasState(enabled)
 	updateFpsSummaryLabel()
 
 	if disableAurasEnabled then
-		for _, plr in ipairs(players:GetPlayers()) do
-			if plr ~= lp and plr.Character then
-				for _, desc in ipairs(plr.Character:GetDescendants()) do
-					applyDisableAuraToInstance(desc)
-				end
+		for _, desc in ipairs(workspace:GetDescendants()) do
+			if canAffectAuraInstance(desc) then
+				applyDisableAuraToInstance(desc)
 			end
 		end
 	else
@@ -735,6 +746,7 @@ end
 local function cleanupFpsOptimizations()
 	lowTexturesEnabled = false
 	disableAurasEnabled = false
+	includeOwnCharacterAuras = false
 	hideOtherPlayersEnabled = false
 
 	for decalObj, origTrans in pairs(savedTextureDecals) do
@@ -807,20 +819,31 @@ trackConnection(runService.Heartbeat:Connect(function()
 	if scriptDestroyed then return end
 	if not (disableAurasEnabled or hideOtherPlayersEnabled) then return end
 
-	for _, plr in ipairs(players:GetPlayers()) do
-		if plr ~= lp and plr.Character then
-			for _, desc in ipairs(plr.Character:GetDescendants()) do
-				if disableAurasEnabled and isAuraEffectInstance(desc) and desc.Enabled then
-					if savedAuraEffects[desc] == nil then
-						savedAuraEffects[desc] = true
+	if disableAurasEnabled then
+		for _, plr in ipairs(players:GetPlayers()) do
+			if (plr ~= lp or includeOwnCharacterAuras) and plr.Character then
+				for _, desc in ipairs(plr.Character:GetDescendants()) do
+					if isAuraEffectInstance(desc) and desc.Enabled then
+						if savedAuraEffects[desc] == nil then
+							savedAuraEffects[desc] = true
+						end
+						desc.Enabled = false
 					end
-					desc.Enabled = false
 				end
-				if hideOtherPlayersEnabled and desc:IsA("BasePart") and desc.LocalTransparencyModifier ~= 1 then
-					if savedHiddenPlayerParts[desc] == nil then
-						savedHiddenPlayerParts[desc] = desc.LocalTransparencyModifier
+			end
+		end
+	end
+
+	if hideOtherPlayersEnabled then
+		for _, plr in ipairs(players:GetPlayers()) do
+			if plr ~= lp and plr.Character then
+				for _, desc in ipairs(plr.Character:GetDescendants()) do
+					if desc:IsA("BasePart") and desc.LocalTransparencyModifier ~= 1 then
+						if savedHiddenPlayerParts[desc] == nil then
+							savedHiddenPlayerParts[desc] = desc.LocalTransparencyModifier
+						end
+						desc.LocalTransparencyModifier = 1
 					end
-					desc.LocalTransparencyModifier = 1
 				end
 			end
 		end
@@ -2165,6 +2188,16 @@ fpsTab:AddSwitch("Disable Auras", function(state)
 	setDisableAurasState(state)
 end)
 
+fpsTab:AddSwitch("Include My Character Auras", function(state)
+	if scriptDestroyed then return end
+	includeOwnCharacterAuras = state
+	if disableAurasEnabled then
+		setDisableAurasState(true)
+	else
+		updateFpsSummaryLabel()
+	end
+end)
+
 fpsTab:AddSwitch("Hide Other Players", function(state)
 	if scriptDestroyed then return end
 	setHideOtherPlayersState(state)
@@ -2385,6 +2418,7 @@ local hubKeywords = {
 	"fps boost",
 	"reduce textures",
 	"disable auras",
+	"include my character auras",
 	"hide other players",
 	"fly speed controller",
 	"reps/s controller",
