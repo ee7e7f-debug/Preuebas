@@ -359,9 +359,11 @@ local savedLightingState = nil
 local savedTerrainWaterState = nil
 local savedAuraVisualStates = {}
 local auraWatchConnections = {}
+local auraEnforceLoopConn = nil
 local hiddenPlayerVisualStates = {}
 local effectDescendantAddedConn = nil
 local playerHideConnections = {}
+local playerEnforceLoopConn = nil
 
 local auraKeywords = {
 	"aura",
@@ -380,6 +382,8 @@ local auraKeywords = {
 	"fire",
 	"wing",
 	"wings",
+	"orb",
+	"beam",
 }
 
 local rarityRankNames = {
@@ -669,6 +673,10 @@ local function scanCharacterForAuras(char)
 end
 
 local function clearAuraWatchConnections()
+	if auraEnforceLoopConn then
+		pcall(function() auraEnforceLoopConn:Disconnect() end)
+		auraEnforceLoopConn = nil
+	end
 	for i = #auraWatchConnections, 1, -1 do
 		local conn = auraWatchConnections[i]
 		pcall(function()
@@ -723,7 +731,7 @@ local function bindAuraWatchersForPlayer(plr)
 end
 
 local function setHideAurasState(enabled)
-	hideAurasEnabled = enabled and not scriptDestroyed
+	hideAurasEnabled = (enabled == true) and not scriptDestroyed
 	updateFpsReducerStatusLabel()
 	clearAuraWatchConnections()
 
@@ -739,10 +747,24 @@ local function setHideAurasState(enabled)
 
 		table.insert(auraWatchConnections, workspace.DescendantAdded:Connect(function(desc)
 			if not hideAurasEnabled or scriptDestroyed then return end
-			if looksLikeAuraInstance(desc) then
+			if looksLikeAuraInstance(desc) or desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") or desc:IsA("Highlight") then
 				hideSingleAuraObject(desc)
 			end
 		end))
+
+		local lastAuraScan = 0
+		auraEnforceLoopConn = runService.Heartbeat:Connect(function()
+			if not hideAurasEnabled or scriptDestroyed then return end
+			local now = os.clock()
+			if (now - lastAuraScan) >= 0.45 then
+				lastAuraScan = now
+				for _, plr in ipairs(players:GetPlayers()) do
+					if plr.Character then
+						scanCharacterForAuras(plr.Character)
+					end
+				end
+			end
+		end)
 	else
 		restoreAuraVisuals()
 	end
@@ -811,7 +833,7 @@ local function applyLowEffectToInstance(inst)
 end
 
 local function setEffectsReducerState(enabled)
-	reduceEffectsEnabled = enabled and not scriptDestroyed
+	reduceEffectsEnabled = (enabled == true) and not scriptDestroyed
 	updateFpsReducerStatusLabel()
 
 	if effectDescendantAddedConn then
@@ -956,7 +978,8 @@ local function hideSingleCharacterObject(inst)
 			or inst:IsA("Sparkles")
 			or inst:IsA("PointLight")
 			or inst:IsA("SpotLight")
-			or inst:IsA("SurfaceLight") then
+			or inst:IsA("SurfaceLight")
+			or inst:IsA("Highlight") then
 			if not hiddenPlayerVisualStates[inst] then
 				hiddenPlayerVisualStates[inst] = {
 					Enabled = inst.Enabled,
@@ -1007,6 +1030,10 @@ local function restoreHiddenPlayersVisuals()
 end
 
 local function disconnectPlayerHideListeners()
+	if playerEnforceLoopConn then
+		pcall(function() playerEnforceLoopConn:Disconnect() end)
+		playerEnforceLoopConn = nil
+	end
 	for i = #playerHideConnections, 1, -1 do
 		local conn = playerHideConnections[i]
 		pcall(function()
@@ -1044,7 +1071,7 @@ local function bindPlayerHideListeners(plr)
 end
 
 local function setHidePlayersState(enabled)
-	hidePlayersEnabled = enabled and not scriptDestroyed
+	hidePlayersEnabled = (enabled == true) and not scriptDestroyed
 	updateFpsReducerStatusLabel()
 	disconnectPlayerHideListeners()
 
@@ -1062,6 +1089,20 @@ local function setHidePlayersState(enabled)
 			applyHideToOtherPlayer(newPlr)
 		end)
 		table.insert(playerHideConnections, addedConn)
+
+		local lastPlayerScan = 0
+		playerEnforceLoopConn = runService.Heartbeat:Connect(function()
+			if not hidePlayersEnabled or scriptDestroyed then return end
+			local now = os.clock()
+			if (now - lastPlayerScan) >= 0.35 then
+				lastPlayerScan = now
+				for _, plr in ipairs(players:GetPlayers()) do
+					if plr ~= lp and plr.Character then
+						applyHideToOtherPlayer(plr)
+					end
+				end
+			end
+		end)
 	else
 		restoreHiddenPlayersVisuals()
 	end
