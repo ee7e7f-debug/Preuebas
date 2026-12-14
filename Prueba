@@ -2357,3 +2357,8 @@ trackThread(task.spawn(function()
 	end
 end))
 end
+
+local okMain, errMain = pcall(main)
+if not okMain then
+	warn("[Boss & Utility Hub] Error de ejecución: " .. tostring(errMain))
+end
