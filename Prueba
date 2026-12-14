@@ -1,3 +1,4 @@
+local function main()
 -- Servicios necesarios
 local players = game:GetService("Players")
 local replicatedStorage = game:GetService("ReplicatedStorage")
@@ -2496,3 +2497,9 @@ trackThread(task.spawn(function()
 		task.wait(0.2)
 	end
 end))
+end
+
+local okMain, errMain = pcall(main)
+if not okMain then
+	warn("[Boss & Utility Hub] Error de ejecución: " .. tostring(errMain))
+end
