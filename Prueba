@@ -237,7 +237,7 @@ local function loadUiLibrarySafe()
 	end
 
 	local fn, compileErr = loadstring(rawLib)
-	if not fn then
+	if type(fn) ~= "function" then
 		warn("[Boss & Utility Hub] Error compilando librería UI: " .. tostring(compileErr))
 		return nil
 	end
