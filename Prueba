@@ -58,6 +58,9 @@ local savedHiddenPlayerDecals = {}
 local savedHiddenPlayerGuis = {}
 local processedTextureInstances = {}
 
+-- Variable exclusiva para mantener Pushups (sin afectar Christmas Auto Boss)
+local autoPushupsEnabled = false
+
 local function trackConnection(conn)
 	if conn then
 		table.insert(activeConnections, conn)
@@ -538,6 +541,71 @@ local function updateRepRebirthStatus()
 end
 
 -- =====================================================================
+-- PUSHUPS SIEMPRE EQUIPADO (NO AFECTA AL AUTO BOSS DE NAVIDAD)
+-- =====================================================================
+local function isBossCombatActive()
+	return autoBossEnabled or (xmasAutoBossEnabled and activeXmasBossTarget ~= nil)
+end
+
+local function findPushupsTool()
+	local char = lp.Character
+	if char then
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Tool") and string.lower(item.Name) == "pushups" then
+				return item
+			end
+		end
+	end
+	local backpack = lp:FindFirstChild("Backpack")
+	if backpack then
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") and string.lower(item.Name) == "pushups" then
+				return item
+			end
+		end
+	end
+	return nil
+end
+
+local function equipPushupsIfAllowed()
+	if not autoPushupsEnabled or scriptDestroyed then return false end
+	if isBossCombatActive() then return false end
+
+	local ok = false
+	pcall(function()
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not hum then return end
+
+		local tool = findPushupsTool()
+		if tool then
+			if tool.Parent ~= char then
+				hum:EquipTool(tool)
+			end
+			ok = true
+		end
+	end)
+	return ok
+end
+
+local function activatePushupsIfAllowed()
+	if not autoPushupsEnabled or scriptDestroyed then return false end
+	if isBossCombatActive() then return false end
+
+	pcall(function()
+		equipPushupsIfAllowed()
+		local char = lp.Character
+		if not char then return end
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Tool") and string.lower(item.Name) == "pushups" then
+				item:Activate()
+			end
+		end
+	end)
+	return true
+end
+
+-- =====================================================================
 -- OPTIMIZACIÓN FPS: REDUCIR TEXTURAS, QUITAR AURAS Y OCULTAR JUGADORES
 -- =====================================================================
 local function isAuraEffectInstance(inst)
@@ -817,6 +885,11 @@ end))
 
 trackConnection(runService.Heartbeat:Connect(function()
 	if scriptDestroyed then return end
+
+	if autoPushupsEnabled and not isBossCombatActive() then
+		equipPushupsIfAllowed()
+	end
+
 	if not (disableAurasEnabled or hideOtherPlayersEnabled) then return end
 
 	if disableAurasEnabled then
@@ -1948,6 +2021,14 @@ trackConnection(lp.CharacterAdded:Connect(function(newChar)
 		cleanupFlyInstances()
 	end
 
+	if autoPushupsEnabled then
+		newChar:WaitForChild("Humanoid", 5)
+		task.wait(0.2)
+		if not scriptDestroyed and not isBossCombatActive() then
+			equipPushupsIfAllowed()
+		end
+	end
+
 	if not antiRecoveryEnabled or scriptDestroyed then return end
 	local hrp = newChar:WaitForChild("HumanoidRootPart", 5)
 	local hum = newChar:WaitForChild("Humanoid", 5)
@@ -1962,7 +2043,7 @@ trackConnection(lp.CharacterAdded:Connect(function(newChar)
 end))
 
 -- =====================================================================
--- CONTROLES DE APARTADO: FAST FARM & REBIRTH
+-- CONTROLES DE APARTADO: FAST FARM & REBIRTH + PUSHUPS
 -- =====================================================================
 repRebirthTab:AddSwitch("Auto Rebirth (Silent)", function(state)
 	if scriptDestroyed then return end
@@ -1976,6 +2057,14 @@ repRebirthTab:AddSwitch("Auto Rebirth (Silent)", function(state)
 			end
 			updateRepRebirthStatus()
 		end))
+	end
+end)
+
+repRebirthTab:AddSwitch("Auto Pushups (Keep Equipped)", function(state)
+	if scriptDestroyed then return end
+	autoPushupsEnabled = state
+	if state and not isBossCombatActive() then
+		equipPushupsIfAllowed()
 	end
 end)
 
@@ -2059,9 +2148,13 @@ local function runFastRepBurst(count)
 
 		for _ = 1, times do
 			if scriptDestroyed then return end
-			for _, child in ipairs(char:GetChildren()) do
-				if child:IsA("Tool") then
-					child:Activate()
+			if autoPushupsEnabled and not isBossCombatActive() then
+				activatePushupsIfAllowed()
+			else
+				for _, child in ipairs(char:GetChildren()) do
+					if child:IsA("Tool") then
+						child:Activate()
+					end
 				end
 			end
 
@@ -2222,6 +2315,9 @@ bossTab:AddSwitch("Auto Boss", function(state)
 		restorePunchHitboxes()
 		activeBossTarget = nil
 		setLabelIfChanged(bossStatusLabel, "bossStatus", "Boss: Off")
+		if autoPushupsEnabled and not isBossCombatActive() then
+			equipPushupsIfAllowed()
+		end
 		return
 	end
 
@@ -2261,6 +2357,9 @@ bossTab:AddSwitch("Auto Boss", function(state)
 				activeBossTarget = nil
 				setLabelIfChanged(bossStatusLabel, "bossStatus", "Boss: Waiting...")
 				setLabelIfChanged(bossHpLabel, "bossHp", "HP: -- / --")
+				if autoPushupsEnabled then
+					equipPushupsIfAllowed()
+				end
 			end
 			task.wait(0.08)
 		end
@@ -2315,6 +2414,9 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 			restorePunchHitboxes()
 		end
 		setLabelIfChanged(xmasBossStatusLabel, "xmasBossStatus", "Christmas Boss: Off")
+		if autoPushupsEnabled and not isBossCombatActive() then
+			equipPushupsIfAllowed()
+		end
 		return
 	end
 
@@ -2367,6 +2469,9 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 				else
 					setLabelIfChanged(xmasBossStatusLabel, "xmasBossStatus", "Christmas Boss: Waiting (" .. selectedChristmasBoss .. ")...")
 					setLabelIfChanged(xmasBossHpLabel, "xmasBossHp", "HP: -- / --")
+					if autoPushupsEnabled then
+						equipPushupsIfAllowed()
+					end
 				end
 			end
 			task.wait(0.08)
@@ -2415,6 +2520,7 @@ local hubKeywords = {
 	"noclip boss chests",
 	"auto claim boss chest",
 	"fast farm & rebirth",
+	"auto pushups (keep equipped)",
 	"fps boost",
 	"reduce textures",
 	"disable auras",
@@ -2518,6 +2624,7 @@ local function closeScriptCompletely()
 	xmasAutoBossEnabled = false
 	xmasClaimingChest = false
 	chestNoClipEnabled = false
+	autoPushupsEnabled = false
 	autoBuySugarStarAuraEnabled = false
 	autoBuyFestiveTraitEnabled = false
 	pendingRestockBuyWindow = false
