@@ -1559,10 +1559,8 @@ local function executePunch()
 end
 
 -- =====================================================================
--- EQUIPAR PUSHUPS (UI MOVES MENU + TOOL EN BACKPACK)
+-- EQUIPAR PUSHUPS SIEMPRE (UI MOVES MENU + TOOL EN BACKPACK)
 -- =====================================================================
-local lastPushupsUiClickClock = 0
-
 local function findPushupsMoveRow()
 	local pg = lp:FindFirstChild("PlayerGui")
 	local gameGui = pg and pg:FindFirstChild("gameGui")
@@ -1599,11 +1597,6 @@ end
 
 local function tryEquipPushupsFromMovesUi()
 	if scriptDestroyed then return false end
-	local now = os.clock()
-	if (now - lastPushupsUiClickClock) < 0.75 then
-		return false
-	end
-
 	local clickedEquip = false
 	pcall(function()
 		local row = findPushupsMoveRow()
@@ -1623,7 +1616,6 @@ local function tryEquipPushupsFromMovesUi()
 
 				local lowerTxt = string.lower(btnText)
 				if lowerTxt == "equip" then
-					lastPushupsUiClickClock = now
 					fireGuiButtonReliable(desc)
 					clickedEquip = true
 					break
@@ -1663,12 +1655,8 @@ local function maintainPushupsEquipped()
 	if autoBossEnabled or xmasAutoBossEnabled or xmasClaimingChest then return end
 
 	pcall(function()
-		local char = lp.Character
-		local hasPushupsEquipped = char and char:FindFirstChild("Pushups") ~= nil
-		if not hasPushupsEquipped then
-			tryEquipPushupsFromMovesUi()
-			equipPushupsToolNow()
-		end
+		tryEquipPushupsFromMovesUi()
+		equipPushupsToolNow()
 	end)
 end
 
@@ -1764,11 +1752,9 @@ repRebirthTab:AddSwitch("Always Equip Pushups", function(state)
 	updateRepRebirthStatus()
 	if state then
 		trackThread(task.spawn(function()
-			tryEquipPushupsFromMovesUi()
-			equipPushupsToolNow()
 			while alwaysEquipPushupsEnabled and not scriptDestroyed do
 				maintainPushupsEquipped()
-				task.wait(0.35)
+				task.wait(0.15)
 			end
 			updateRepRebirthStatus()
 		end))
