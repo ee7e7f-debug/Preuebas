@@ -1328,7 +1328,210 @@ local function findChristmasChestTarget(bossNameHint)
 	return bestObj
 end
 
-local function claimChestAtTarget(chestObj)
+-- =====================================================================
+-- EQUIPAR PUSHUPS UNA VEZ; RE-EQUIPAR SOLO AL MORIR, SI SE ELIGE OTRO
+-- O AL TERMINAR DE ABRIR EL COFRE DEL BOSS SELECCIONADO
+-- =====================================================================
+local pushupsNeedsEquip = false
+local pushupsCharConn = nil
+local pushupsMovesConn = nil
+local lastPushupsUiClickClock = 0
+
+local function isPushupsHeldByCharacter()
+	local char = lp.Character
+	local tool = char and char:FindFirstChild("Pushups")
+	return tool ~= nil and tool:IsA("Tool")
+end
+
+local function findPushupsMoveRow()
+	local pg = lp:FindFirstChild("PlayerGui")
+	local gameGui = pg and pg:FindFirstChild("gameGui")
+	local movesMenu = gameGui and gameGui:FindFirstChild("movesNewMenu")
+	local scrollingList = movesMenu
+		and movesMenu:FindFirstChild("Content")
+		and movesMenu.Content:FindFirstChild("List")
+		and movesMenu.Content.List:FindFirstChild("ScrollingFrame")
+
+	if scrollingList then
+		local direct = scrollingList:FindFirstChild("Pushups")
+		if direct then return direct end
+	end
+
+	if movesMenu then
+		for _, desc in ipairs(movesMenu:GetDescendants()) do
+			if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and string.lower(tostring(desc.Text or "")) == "pushups" then
+				local cur = desc.Parent
+				while cur and cur ~= movesMenu do
+					if cur:IsA("GuiObject") and cur.Parent == scrollingList then
+						return cur
+					end
+					cur = cur.Parent
+				end
+				if desc.Parent and desc.Parent:IsA("GuiObject") then
+					return desc.Parent
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function getPushupsRowActionState(row)
+	if not row then return nil, nil end
+	for _, desc in ipairs(row:GetDescendants()) do
+		if desc:IsA("GuiButton") then
+			local rawTxt = ""
+			if desc:IsA("TextButton") then
+				rawTxt = tostring(desc.Text or "")
+			else
+				local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
+				if lbl then
+					rawTxt = tostring(lbl.Text or "")
+				end
+			end
+			local lowerTxt = string.gsub(string.lower(rawTxt), "^%s*(.-)%s*$", "%1")
+			if lowerTxt == "equip" then
+				return "equip", desc
+			elseif lowerTxt == "unequip" then
+				return "unequip", desc
+			end
+		end
+	end
+	return nil, nil
+end
+
+local function equipPushupsToolFromBackpack()
+	if scriptDestroyed then return false end
+	if isPushupsHeldByCharacter() then
+		return true
+	end
+
+	local equipped = false
+	pcall(function()
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local backpack = lp:FindFirstChild("Backpack")
+		if not char or not hum or not backpack then return end
+
+		local bpTool = backpack:FindFirstChild("Pushups")
+		if bpTool and bpTool:IsA("Tool") then
+			hum:EquipTool(bpTool)
+			equipped = true
+		end
+	end)
+	return equipped
+end
+
+local function equipPushupsOnceWhenNeeded()
+	if not alwaysEquipPushupsEnabled or not pushupsNeedsEquip or scriptDestroyed then
+		return
+	end
+	if autoBossEnabled or xmasAutoBossEnabled or xmasClaimingChest then
+		return
+	end
+
+	local now = os.clock()
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hum or hum.Health <= 0 then
+		return
+	end
+
+	pcall(function()
+		local row = findPushupsMoveRow()
+		local actionState, btn = getPushupsRowActionState(row)
+
+		if actionState == "equip" and btn and (now - lastPushupsUiClickClock) >= 0.45 then
+			lastPushupsUiClickClock = now
+			fireGuiButtonReliable(btn)
+		end
+
+		if equipPushupsToolFromBackpack() or actionState == "unequip" then
+			pushupsNeedsEquip = false
+		end
+	end)
+end
+
+local function forceEquipPushupsAfterChest()
+	if not alwaysEquipPushupsEnabled or scriptDestroyed then
+		return
+	end
+	pushupsNeedsEquip = true
+	pcall(function()
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not hum or hum.Health <= 0 then return end
+
+		local row = findPushupsMoveRow()
+		local actionState, btn = getPushupsRowActionState(row)
+		if actionState == "equip" and btn then
+			lastPushupsUiClickClock = os.clock()
+			fireGuiButtonReliable(btn)
+		end
+
+		task.delay(0.15, function()
+			if not scriptDestroyed and alwaysEquipPushupsEnabled then
+				if equipPushupsToolFromBackpack() or isPushupsHeldByCharacter() then
+					pushupsNeedsEquip = false
+				end
+			end
+		end)
+	end)
+end
+
+local function disconnectPushupsWatchers()
+	if pushupsCharConn then
+		pushupsCharConn:Disconnect()
+		pushupsCharConn = nil
+	end
+	if pushupsMovesConn then
+		pushupsMovesConn:Disconnect()
+		pushupsMovesConn = nil
+	end
+end
+
+local function attachPushupsWatchers()
+	disconnectPushupsWatchers()
+	if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
+
+	local char = lp.Character
+	if char then
+		pushupsCharConn = trackConnection(char.ChildAdded:Connect(function(child)
+			if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
+			if child:IsA("Tool") and child.Name ~= "Pushups" then
+				pushupsNeedsEquip = true
+				task.defer(function()
+					if not scriptDestroyed and alwaysEquipPushupsEnabled and pushupsNeedsEquip then
+						equipPushupsOnceWhenNeeded()
+					end
+				end)
+			elseif child:IsA("Tool") and child.Name == "Pushups" then
+				pushupsNeedsEquip = false
+			end
+		end))
+	end
+
+	local pg = lp:FindFirstChild("PlayerGui")
+	local gameGui = pg and pg:FindFirstChild("gameGui")
+	local movesMenu = gameGui and gameGui:FindFirstChild("movesNewMenu")
+	if movesMenu then
+		pushupsMovesConn = trackConnection(movesMenu.DescendantAdded:Connect(function(desc)
+			if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
+			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+				local lowerTxt = string.lower(tostring(desc.Text or ""))
+				if string.find(lowerTxt, "unequip", 1, true) then
+					local row = findPushupsMoveRow()
+					if row and desc:IsDescendantOf(row) then
+						pushupsNeedsEquip = false
+					end
+				end
+			end
+		end))
+	end
+end
+
+local function claimChestAtTarget(chestObj, shouldEquipPushupsAfter)
 	if scriptDestroyed or not chestObj or not chestObj.Parent then return end
 	if chestNoClipEnabled then
 		applyNoCollisionToChests()
@@ -1378,6 +1581,11 @@ local function claimChestAtTarget(chestObj)
 			end
 		end)
 		task.wait(0.25)
+	end
+
+	if shouldEquipPushupsAfter and alwaysEquipPushupsEnabled and not scriptDestroyed then
+		xmasClaimingChest = false
+		forceEquipPushupsAfterChest()
 	end
 end
 
@@ -1556,181 +1764,6 @@ local function executePunch()
 			end
 		end
 	end)
-end
-
--- =====================================================================
--- EQUIPAR PUSHUPS UNA VEZ; RE-EQUIPAR SOLO AL MORIR O SI SE ELIGE OTRO
--- =====================================================================
-local pushupsNeedsEquip = false
-local pushupsCharConn = nil
-local pushupsMovesConn = nil
-local lastPushupsUiClickClock = 0
-
-local function isPushupsHeldByCharacter()
-	local char = lp.Character
-	local tool = char and char:FindFirstChild("Pushups")
-	return tool ~= nil and tool:IsA("Tool")
-end
-
-local function findPushupsMoveRow()
-	local pg = lp:FindFirstChild("PlayerGui")
-	local gameGui = pg and pg:FindFirstChild("gameGui")
-	local movesMenu = gameGui and gameGui:FindFirstChild("movesNewMenu")
-	local scrollingList = movesMenu
-		and movesMenu:FindFirstChild("Content")
-		and movesMenu.Content:FindFirstChild("List")
-		and movesMenu.Content.List:FindFirstChild("ScrollingFrame")
-
-	if scrollingList then
-		local direct = scrollingList:FindFirstChild("Pushups")
-		if direct then return direct end
-	end
-
-	if movesMenu then
-		for _, desc in ipairs(movesMenu:GetDescendants()) do
-			if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and string.lower(tostring(desc.Text or "")) == "pushups" then
-				local cur = desc.Parent
-				while cur and cur ~= movesMenu do
-					if cur:IsA("GuiObject") and cur.Parent == scrollingList then
-						return cur
-					end
-					cur = cur.Parent
-				end
-				if desc.Parent and desc.Parent:IsA("GuiObject") then
-					return desc.Parent
-				end
-			end
-		end
-	end
-
-	return nil
-end
-
-local function getPushupsRowActionState(row)
-	if not row then return nil, nil end
-	for _, desc in ipairs(row:GetDescendants()) do
-		if desc:IsA("GuiButton") then
-			local rawTxt = ""
-			if desc:IsA("TextButton") then
-				rawTxt = tostring(desc.Text or "")
-			else
-				local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
-				if lbl then
-					rawTxt = tostring(lbl.Text or "")
-				end
-			end
-			local lowerTxt = string.gsub(string.lower(rawTxt), "^%s*(.-)%s*$", "%1")
-			if lowerTxt == "equip" then
-				return "equip", desc
-			elseif lowerTxt == "unequip" then
-				return "unequip", desc
-			end
-		end
-	end
-	return nil, nil
-end
-
-local function equipPushupsToolFromBackpack()
-	if scriptDestroyed then return false end
-	if isPushupsHeldByCharacter() then
-		return true
-	end
-
-	local equipped = false
-	pcall(function()
-		local char = lp.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local backpack = lp:FindFirstChild("Backpack")
-		if not char or not hum or not backpack then return end
-
-		local bpTool = backpack:FindFirstChild("Pushups")
-		if bpTool and bpTool:IsA("Tool") then
-			hum:EquipTool(bpTool)
-			equipped = true
-		end
-	end)
-	return equipped
-end
-
-local function equipPushupsOnceWhenNeeded()
-	if not alwaysEquipPushupsEnabled or not pushupsNeedsEquip or scriptDestroyed then
-		return
-	end
-	if autoBossEnabled or xmasAutoBossEnabled or xmasClaimingChest then
-		return
-	end
-
-	local now = os.clock()
-	local char = lp.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not hum or hum.Health <= 0 then
-		return
-	end
-
-	pcall(function()
-		local row = findPushupsMoveRow()
-		local actionState, btn = getPushupsRowActionState(row)
-
-		if actionState == "equip" and btn and (now - lastPushupsUiClickClock) >= 0.45 then
-			lastPushupsUiClickClock = now
-			fireGuiButtonReliable(btn)
-		end
-
-		if equipPushupsToolFromBackpack() or actionState == "unequip" then
-			pushupsNeedsEquip = false
-		end
-	end)
-end
-
-local function disconnectPushupsWatchers()
-	if pushupsCharConn then
-		pushupsCharConn:Disconnect()
-		pushupsCharConn = nil
-	end
-	if pushupsMovesConn then
-		pushupsMovesConn:Disconnect()
-		pushupsMovesConn = nil
-	end
-end
-
-local function attachPushupsWatchers()
-	disconnectPushupsWatchers()
-	if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
-
-	local char = lp.Character
-	if char then
-		pushupsCharConn = trackConnection(char.ChildAdded:Connect(function(child)
-			if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
-			if child:IsA("Tool") and child.Name ~= "Pushups" then
-				pushupsNeedsEquip = true
-				task.defer(function()
-					if not scriptDestroyed and alwaysEquipPushupsEnabled and pushupsNeedsEquip then
-						equipPushupsOnceWhenNeeded()
-					end
-				end)
-			elseif child:IsA("Tool") and child.Name == "Pushups" then
-				pushupsNeedsEquip = false
-			end
-		end))
-	end
-
-	local pg = lp:FindFirstChild("PlayerGui")
-	local gameGui = pg and pg:FindFirstChild("gameGui")
-	local movesMenu = gameGui and gameGui:FindFirstChild("movesNewMenu")
-	if movesMenu then
-		pushupsMovesConn = trackConnection(movesMenu.DescendantAdded:Connect(function(desc)
-			if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
-			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
-				local lowerTxt = string.lower(tostring(desc.Text or ""))
-				if string.find(lowerTxt, "unequip", 1, true) then
-					local row = findPushupsMoveRow()
-					if row and desc:IsDescendantOf(row) then
-						pushupsNeedsEquip = false
-					end
-				end
-			end
-		end))
-	end
 end
 
 -- =====================================================================
@@ -2131,6 +2164,7 @@ local xmasDropdown = xmasBossTab:AddDropdown("Select Christmas Boss", function(s
 	if scriptDestroyed then return end
 	selectedChristmasBoss = tostring(selectedOption or "Auto (Nearest)")
 	activeXmasBossTarget = nil
+	lastEngagedXmasBossName = nil
 	setLabelIfChanged(xmasBossSelectedLabel, "xmasBossSelected", "Selected Boss: " .. selectedChristmasBoss)
 end)
 
@@ -2211,14 +2245,23 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 				executePunch()
 			else
 				activeXmasBossTarget = nil
-				if xmasAutoClaimChestEnabled and lastEngagedXmasBossName then
+				if lastEngagedXmasBossName then
 					xmasClaimingChest = true
-					local chestObj = findChristmasChestTarget(lastEngagedXmasBossName)
-					if chestObj then
-						setLabelIfChanged(xmasBossStatusLabel, "xmasBossStatus", "Claiming Chest: " .. chestObj.Name)
-						claimChestAtTarget(chestObj)
-					end
+					local engagedBossName = lastEngagedXmasBossName
 					lastEngagedXmasBossName = nil
+
+					if xmasAutoClaimChestEnabled then
+						local chestObj = findChristmasChestTarget(engagedBossName)
+						if chestObj then
+							setLabelIfChanged(xmasBossStatusLabel, "xmasBossStatus", "Claiming Chest: " .. chestObj.Name)
+							claimChestAtTarget(chestObj, true)
+						elseif alwaysEquipPushupsEnabled then
+							forceEquipPushupsAfterChest()
+						end
+					elseif alwaysEquipPushupsEnabled then
+						forceEquipPushupsAfterChest()
+					end
+
 					xmasClaimingChest = false
 				else
 					setLabelIfChanged(xmasBossStatusLabel, "xmasBossStatus", "Christmas Boss: Waiting (" .. selectedChristmasBoss .. ")...")
