@@ -1559,21 +1559,12 @@ local function executePunch()
 end
 
 -- =====================================================================
--- EQUIPAR PUSHUPS UNA VEZ Y RE-EQUIPAR SOLO SI SE QUITA
+-- EQUIPAR PUSHUPS UNA VEZ; RE-EQUIPAR SOLO AL MORIR O SI SE ELIGE OTRO
 -- =====================================================================
-local nextPushupsUiAttemptClock = 0
-
-local function isPushupsUnlockedInMoves()
-	local char = lp.Character
-	if char and char:FindFirstChild("Pushups") then
-		return true
-	end
-	local backpack = lp:FindFirstChild("Backpack")
-	if backpack and backpack:FindFirstChild("Pushups") then
-		return true
-	end
-	return false
-end
+local pushupsNeedsEquip = false
+local pushupsCharConn = nil
+local pushupsMovesConn = nil
+local lastPushupsUiClickClock = 0
 
 local function isPushupsHeldByCharacter()
 	local char = lp.Character
@@ -1661,42 +1652,85 @@ local function equipPushupsToolFromBackpack()
 	return equipped
 end
 
-local function maintainPushupsEquipped()
-	if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
-	if autoBossEnabled or xmasAutoBossEnabled or xmasClaimingChest then return end
+local function equipPushupsOnceWhenNeeded()
+	if not alwaysEquipPushupsEnabled or not pushupsNeedsEquip or scriptDestroyed then
+		return
+	end
+	if autoBossEnabled or xmasAutoBossEnabled or xmasClaimingChest then
+		return
+	end
+
+	local now = os.clock()
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hum or hum.Health <= 0 then
+		return
+	end
 
 	pcall(function()
-		-- 1) Si ya está equipada en la mano del personaje, no hacer nada para no desequiparla
-		if isPushupsHeldByCharacter() then
-			return
-		end
-
-		-- 2) Si está desbloqueada en el Backpack (solo guardada), equiparla al personaje
-		if equipPushupsToolFromBackpack() then
-			return
-		end
-
-		-- 3) Si fue quitada desde el menú Moves (no está en Character ni Backpack), pulsar Equip una vez y esperar confirmación
-		local now = os.clock()
-		if now < nextPushupsUiAttemptClock then
-			return
-		end
-
 		local row = findPushupsMoveRow()
-		local state, btn = getPushupsRowActionState(row)
-		if state == "equip" and btn then
-			nextPushupsUiAttemptClock = now + 0.8
+		local actionState, btn = getPushupsRowActionState(row)
+
+		if actionState == "equip" and btn and (now - lastPushupsUiClickClock) >= 0.45 then
+			lastPushupsUiClickClock = now
 			fireGuiButtonReliable(btn)
-			task.delay(0.15, function()
-				if not scriptDestroyed and alwaysEquipPushupsEnabled and not autoBossEnabled and not xmasAutoBossEnabled then
-					equipPushupsToolFromBackpack()
-				end
-			end)
-		elseif state == "unequip" then
-			nextPushupsUiAttemptClock = now + 0.4
-			equipPushupsToolFromBackpack()
+		end
+
+		if equipPushupsToolFromBackpack() or actionState == "unequip" then
+			pushupsNeedsEquip = false
 		end
 	end)
+end
+
+local function disconnectPushupsWatchers()
+	if pushupsCharConn then
+		pushupsCharConn:Disconnect()
+		pushupsCharConn = nil
+	end
+	if pushupsMovesConn then
+		pushupsMovesConn:Disconnect()
+		pushupsMovesConn = nil
+	end
+end
+
+local function attachPushupsWatchers()
+	disconnectPushupsWatchers()
+	if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
+
+	local char = lp.Character
+	if char then
+		pushupsCharConn = trackConnection(char.ChildAdded:Connect(function(child)
+			if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
+			if child:IsA("Tool") and child.Name ~= "Pushups" then
+				pushupsNeedsEquip = true
+				task.defer(function()
+					if not scriptDestroyed and alwaysEquipPushupsEnabled and pushupsNeedsEquip then
+						equipPushupsOnceWhenNeeded()
+					end
+				end)
+			elseif child:IsA("Tool") and child.Name == "Pushups" then
+				pushupsNeedsEquip = false
+			end
+		end))
+	end
+
+	local pg = lp:FindFirstChild("PlayerGui")
+	local gameGui = pg and pg:FindFirstChild("gameGui")
+	local movesMenu = gameGui and gameGui:FindFirstChild("movesNewMenu")
+	if movesMenu then
+		pushupsMovesConn = trackConnection(movesMenu.DescendantAdded:Connect(function(desc)
+			if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
+			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+				local lowerTxt = string.lower(tostring(desc.Text or ""))
+				if string.find(lowerTxt, "unequip", 1, true) then
+					local row = findPushupsMoveRow()
+					if row and desc:IsDescendantOf(row) then
+						pushupsNeedsEquip = false
+					end
+				end
+			end
+		end))
+	end
 end
 
 -- =====================================================================
@@ -1736,12 +1770,21 @@ end
 trackConnection(lp.CharacterAdded:Connect(function(newChar)
 	if scriptDestroyed then return end
 	table.clear(expandedPunchParts)
-	nextPushupsUiAttemptClock = 0
 
 	if alwaysEquipPushupsEnabled then
-		task.delay(0.25, function()
+		pushupsNeedsEquip = true
+		local hum = newChar:WaitForChild("Humanoid", 5)
+		if hum then
+			trackConnection(hum.Died:Connect(function()
+				if alwaysEquipPushupsEnabled and not scriptDestroyed then
+					pushupsNeedsEquip = true
+				end
+			end))
+		end
+		task.delay(0.35, function()
 			if not scriptDestroyed and alwaysEquipPushupsEnabled then
-				maintainPushupsEquipped()
+				attachPushupsWatchers()
+				equipPushupsOnceWhenNeeded()
 			end
 		end)
 	end
@@ -1788,16 +1831,35 @@ end)
 repRebirthTab:AddSwitch("Always Equip Pushups", function(state)
 	if scriptDestroyed then return end
 	alwaysEquipPushupsEnabled = state
-	nextPushupsUiAttemptClock = 0
 	updateRepRebirthStatus()
+
 	if state then
+		pushupsNeedsEquip = true
+		attachPushupsWatchers()
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			trackConnection(hum.Died:Connect(function()
+				if alwaysEquipPushupsEnabled and not scriptDestroyed then
+					pushupsNeedsEquip = true
+				end
+			end))
+		end
+
 		trackThread(task.spawn(function()
+			equipPushupsOnceWhenNeeded()
 			while alwaysEquipPushupsEnabled and not scriptDestroyed do
-				maintainPushupsEquipped()
-				task.wait(0.2)
+				if pushupsNeedsEquip then
+					equipPushupsOnceWhenNeeded()
+				end
+				task.wait(0.25)
 			end
+			disconnectPushupsWatchers()
 			updateRepRebirthStatus()
 		end))
+	else
+		pushupsNeedsEquip = false
+		disconnectPushupsWatchers()
 	end
 end)
 
@@ -2314,6 +2376,8 @@ local function closeScriptCompletely()
 	autoRebirthEnabled = false
 	fastRepEnabled = false
 	alwaysEquipPushupsEnabled = false
+	pushupsNeedsEquip = false
+	disconnectPushupsWatchers()
 	autoRejoinEnabled = false
 	antiRecoveryEnabled = false
 	flyEnabled = false
