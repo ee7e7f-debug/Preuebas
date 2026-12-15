@@ -45,22 +45,6 @@ local activeThreads = {}
 local createdGuis = {}
 local hubTrackedInstances = {}
 
--- Variables de optimización FPS (Texturas, Auras y Jugadores)
-local lowTexturesEnabled = false
-local disableAurasEnabled = false
-local includeOwnCharacterAuras = false
-local hideOtherPlayersEnabled = false
-local savedTextureDecals = {}
-local savedTextureParts = {}
-local savedAuraEffects = {}
-local savedHiddenPlayerParts = {}
-local savedHiddenPlayerDecals = {}
-local savedHiddenPlayerGuis = {}
-local processedTextureInstances = {}
-
--- Variable exclusiva para mantener Pushups (sin afectar Christmas Auto Boss)
-local autoPushupsEnabled = false
-
 local function trackConnection(conn)
 	if conn then
 		table.insert(activeConnections, conn)
@@ -310,7 +294,6 @@ local bossTab = window:AddTab("Auto Boss")
 local xmasBossTab = window:AddTab("Christmas Boss")
 local autoBuyTab = window:AddTab("Auto Buy")
 local repRebirthTab = window:AddTab("Fast Farm & Rebirth")
-local fpsTab = window:AddTab("FPS Boost")
 local flyTab = window:AddTab("Fly")
 
 registerNewGuis(existingGuisBeforeLoad)
@@ -318,6 +301,7 @@ registerNewGuis(existingGuisBeforeLoad)
 -- Variables de control
 local autoRebirthEnabled = false
 local fastRepEnabled = false
+local alwaysEquipPushupsEnabled = false
 local controlledSpeedEnabled = true
 local flyEnabled = false
 local flyConnection = nil
@@ -421,7 +405,7 @@ local chestPartKeywords = {
 	"drop",
 }
 
--- Etiquetas en Auto Boss, Christmas Boss, Auto Buy, Fast Farm y FPS Boost
+-- Etiquetas en Auto Boss, Christmas Boss, Auto Buy y Fast Farm
 local bossStatusLabel = bossTab:AddLabel("Boss: Waiting...")
 local bossHpLabel = bossTab:AddLabel("HP: -- / --")
 local candyShopTimerLabel = xmasBossTab:AddLabel("Candy Cane Shop Reset: --:--")
@@ -429,8 +413,7 @@ local xmasBossSelectedLabel = xmasBossTab:AddLabel("Selected Boss: Auto (Nearest
 local xmasBossStatusLabel = xmasBossTab:AddLabel("Christmas Boss: Waiting...")
 local xmasBossHpLabel = xmasBossTab:AddLabel("HP: -- / --")
 local autoBuyStatusLabel = autoBuyTab:AddLabel("Active: None")
-local repRebirthStatusLabel = repRebirthTab:AddLabel("Rebirth: OFF | Fast Rep: OFF")
-local fpsStatusLabel = fpsTab:AddLabel("Textures: ON | Auras: ON (Self: OFF) | Players: Visible")
+local repRebirthStatusLabel = repRebirthTab:AddLabel("Rebirth: OFF | Fast Rep: OFF | Pushups: OFF")
 
 local lastBossStatus = ""
 local lastBossHp = ""
@@ -440,7 +423,6 @@ local lastXmasBossStatus = ""
 local lastXmasBossHp = ""
 local lastAutoBuyStatusText = ""
 local lastRepRebirthText = ""
-local lastFpsStatusText = ""
 local lastTopBarBadgeText = ""
 
 local function setLabelIfChanged(labelObj, cacheKey, newText)
@@ -485,11 +467,6 @@ local function setLabelIfChanged(labelObj, cacheKey, newText)
 			lastRepRebirthText = newText
 			labelObj.Text = newText
 		end
-	elseif cacheKey == "fpsStatus" then
-		if lastFpsStatusText ~= newText then
-			lastFpsStatusText = newText
-			labelObj.Text = newText
-		end
 	end
 end
 
@@ -499,18 +476,6 @@ local function setTopBarBadgeIfChanged(badgeObj, newText)
 		lastTopBarBadgeText = newText
 		badgeObj.Text = newText
 	end
-end
-
-local function updateFpsSummaryLabel()
-	if scriptDestroyed then return end
-	setLabelIfChanged(
-		fpsStatusLabel,
-		"fpsStatus",
-		"Textures: " .. (lowTexturesEnabled and "Low" or "ON")
-			.. " | Auras: " .. (disableAurasEnabled and "OFF" or "ON")
-			.. " (Self: " .. (includeOwnCharacterAuras and "ON" or "OFF") .. ")"
-			.. " | Players: " .. (hideOtherPlayersEnabled and "Hidden" or "Visible")
-	)
 end
 
 local function updateAutoBuySummaryLabel(extraDetail)
@@ -537,391 +502,9 @@ local function updateRepRebirthStatus()
 		"repRebirth",
 		"Rebirth: " .. (autoRebirthEnabled and "ON" or "OFF")
 			.. " | Fast Rep: " .. (fastRepEnabled and "ON" or "OFF")
+			.. " | Pushups: " .. (alwaysEquipPushupsEnabled and "ON" or "OFF")
 	)
 end
-
--- =====================================================================
--- PUSHUPS SIEMPRE EQUIPADO (NO AFECTA AL AUTO BOSS DE NAVIDAD)
--- =====================================================================
-local function isBossCombatActive()
-	return autoBossEnabled or (xmasAutoBossEnabled and activeXmasBossTarget ~= nil)
-end
-
-local function findPushupsTool()
-	local char = lp.Character
-	if char then
-		for _, item in ipairs(char:GetChildren()) do
-			if item:IsA("Tool") and string.lower(item.Name) == "pushups" then
-				return item
-			end
-		end
-	end
-	local backpack = lp:FindFirstChild("Backpack")
-	if backpack then
-		for _, item in ipairs(backpack:GetChildren()) do
-			if item:IsA("Tool") and string.lower(item.Name) == "pushups" then
-				return item
-			end
-		end
-	end
-	return nil
-end
-
-local function equipPushupsIfAllowed()
-	if not autoPushupsEnabled or scriptDestroyed then return false end
-	if isBossCombatActive() then return false end
-
-	local ok = false
-	pcall(function()
-		local char = lp.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not char or not hum then return end
-
-		local tool = findPushupsTool()
-		if tool then
-			if tool.Parent ~= char then
-				hum:EquipTool(tool)
-			end
-			ok = true
-		end
-	end)
-	return ok
-end
-
-local function activatePushupsIfAllowed()
-	if not autoPushupsEnabled or scriptDestroyed then return false end
-	if isBossCombatActive() then return false end
-
-	pcall(function()
-		equipPushupsIfAllowed()
-		local char = lp.Character
-		if not char then return end
-		for _, item in ipairs(char:GetChildren()) do
-			if item:IsA("Tool") and string.lower(item.Name) == "pushups" then
-				item:Activate()
-			end
-		end
-	end)
-	return true
-end
-
--- =====================================================================
--- OPTIMIZACIÓN FPS: REDUCIR TEXTURAS, QUITAR AURAS Y OCULTAR JUGADORES
--- =====================================================================
-local function isAuraEffectInstance(inst)
-	return inst and (inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam"))
-end
-
-local function canAffectAuraInstance(inst)
-	if not inst or not isAuraEffectInstance(inst) then
-		return false
-	end
-	local char = lp.Character
-	local isOwn = char ~= nil and (inst == char or inst:IsDescendantOf(char))
-	if isOwn and not includeOwnCharacterAuras then
-		return false
-	end
-	return true
-end
-
-local function getOtherPlayerFromDescendant(inst)
-	if not inst then return nil end
-	for _, plr in ipairs(players:GetPlayers()) do
-		if plr ~= lp then
-			local char = plr.Character
-			if char and (inst == char or inst:IsDescendantOf(char)) then
-				return plr, char
-			end
-		end
-	end
-	return nil, nil
-end
-
-local function applyLowTextureToInstance(inst)
-	if not lowTexturesEnabled or scriptDestroyed or not inst then return end
-	if processedTextureInstances[inst] then return end
-
-	pcall(function()
-		if inst:IsA("Decal") or inst:IsA("Texture") then
-			if savedTextureDecals[inst] == nil then
-				savedTextureDecals[inst] = inst.Transparency
-			end
-			inst.Transparency = 1
-			processedTextureInstances[inst] = true
-		elseif inst:IsA("BasePart") then
-			local char = lp.Character
-			if not (char and (inst == char or inst:IsDescendantOf(char))) then
-				if savedTextureParts[inst] == nil then
-					savedTextureParts[inst] = inst.Material
-				end
-				if inst.Material ~= Enum.Material.SmoothPlastic and inst.Material ~= Enum.Material.Plastic then
-					inst.Material = Enum.Material.SmoothPlastic
-				end
-				processedTextureInstances[inst] = true
-			end
-		end
-	end)
-end
-
-local function setLowTexturesState(enabled)
-	if scriptDestroyed then return end
-	lowTexturesEnabled = enabled and true or false
-	updateFpsSummaryLabel()
-
-	if lowTexturesEnabled then
-		for _, desc in ipairs(workspace:GetDescendants()) do
-			applyLowTextureToInstance(desc)
-		end
-	else
-		for decalObj, origTrans in pairs(savedTextureDecals) do
-			pcall(function()
-				if decalObj and decalObj.Parent and (decalObj:IsA("Decal") or decalObj:IsA("Texture")) then
-					decalObj.Transparency = origTrans
-				end
-			end)
-			savedTextureDecals[decalObj] = nil
-		end
-		for partObj, origMat in pairs(savedTextureParts) do
-			pcall(function()
-				if partObj and partObj.Parent and partObj:IsA("BasePart") then
-					partObj.Material = origMat
-				end
-			end)
-			savedTextureParts[partObj] = nil
-		end
-		table.clear(processedTextureInstances)
-	end
-end
-
-local function applyDisableAuraToInstance(inst)
-	if not disableAurasEnabled or scriptDestroyed then return end
-	if not canAffectAuraInstance(inst) then return end
-
-	pcall(function()
-		if savedAuraEffects[inst] == nil then
-			savedAuraEffects[inst] = inst.Enabled
-		end
-		if inst.Enabled then
-			inst.Enabled = false
-		end
-	end)
-end
-
-local function setDisableAurasState(enabled)
-	if scriptDestroyed then return end
-	disableAurasEnabled = enabled and true or false
-	updateFpsSummaryLabel()
-
-	if disableAurasEnabled then
-		for _, desc in ipairs(workspace:GetDescendants()) do
-			if canAffectAuraInstance(desc) then
-				applyDisableAuraToInstance(desc)
-			end
-		end
-	else
-		for effObj, origEnabled in pairs(savedAuraEffects) do
-			pcall(function()
-				if effObj and effObj.Parent and isAuraEffectInstance(effObj) then
-					effObj.Enabled = origEnabled
-				end
-			end)
-			savedAuraEffects[effObj] = nil
-		end
-	end
-end
-
-local function applyHidePlayerToInstance(inst)
-	if not hideOtherPlayersEnabled or scriptDestroyed or not inst then return end
-	local plr = getOtherPlayerFromDescendant(inst)
-	if not plr then return end
-
-	pcall(function()
-		if inst:IsA("BasePart") then
-			if savedHiddenPlayerParts[inst] == nil then
-				savedHiddenPlayerParts[inst] = inst.LocalTransparencyModifier
-			end
-			inst.LocalTransparencyModifier = 1
-		elseif inst:IsA("Decal") or inst:IsA("Texture") then
-			if savedHiddenPlayerDecals[inst] == nil then
-				savedHiddenPlayerDecals[inst] = inst.Transparency
-			end
-			inst.Transparency = 1
-		elseif isAuraEffectInstance(inst) then
-			if savedAuraEffects[inst] == nil then
-				savedAuraEffects[inst] = inst.Enabled
-			end
-			inst.Enabled = false
-		elseif inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
-			if savedHiddenPlayerGuis[inst] == nil then
-				savedHiddenPlayerGuis[inst] = inst.Enabled
-			end
-			inst.Enabled = false
-		end
-	end)
-end
-
-local function setHideOtherPlayersState(enabled)
-	if scriptDestroyed then return end
-	hideOtherPlayersEnabled = enabled and true or false
-	updateFpsSummaryLabel()
-
-	if hideOtherPlayersEnabled then
-		for _, plr in ipairs(players:GetPlayers()) do
-			if plr ~= lp and plr.Character then
-				for _, desc in ipairs(plr.Character:GetDescendants()) do
-					applyHidePlayerToInstance(desc)
-				end
-			end
-		end
-	else
-		for partObj, origMod in pairs(savedHiddenPlayerParts) do
-			pcall(function()
-				if partObj and partObj.Parent and partObj:IsA("BasePart") then
-					partObj.LocalTransparencyModifier = origMod
-				end
-			end)
-			savedHiddenPlayerParts[partObj] = nil
-		end
-		for decalObj, origTrans in pairs(savedHiddenPlayerDecals) do
-			pcall(function()
-				if decalObj and decalObj.Parent and (decalObj:IsA("Decal") or decalObj:IsA("Texture")) then
-					decalObj.Transparency = origTrans
-				end
-			end)
-			savedHiddenPlayerDecals[decalObj] = nil
-		end
-		for guiObj, origGuiEnabled in pairs(savedHiddenPlayerGuis) do
-			pcall(function()
-				if guiObj and guiObj.Parent and (guiObj:IsA("BillboardGui") or guiObj:IsA("SurfaceGui")) then
-					guiObj.Enabled = origGuiEnabled
-				end
-			end)
-			savedHiddenPlayerGuis[guiObj] = nil
-		end
-		if not disableAurasEnabled then
-			for effObj, origEnabled in pairs(savedAuraEffects) do
-				pcall(function()
-					if effObj and effObj.Parent and isAuraEffectInstance(effObj) then
-						effObj.Enabled = origEnabled
-					end
-				end)
-				savedAuraEffects[effObj] = nil
-			end
-		end
-	end
-end
-
-local function cleanupFpsOptimizations()
-	lowTexturesEnabled = false
-	disableAurasEnabled = false
-	includeOwnCharacterAuras = false
-	hideOtherPlayersEnabled = false
-
-	for decalObj, origTrans in pairs(savedTextureDecals) do
-		pcall(function()
-			if decalObj and decalObj.Parent and (decalObj:IsA("Decal") or decalObj:IsA("Texture")) then
-				decalObj.Transparency = origTrans
-			end
-		end)
-		savedTextureDecals[decalObj] = nil
-	end
-	for partObj, origMat in pairs(savedTextureParts) do
-		pcall(function()
-			if partObj and partObj.Parent and partObj:IsA("BasePart") then
-				partObj.Material = origMat
-			end
-		end)
-		savedTextureParts[partObj] = nil
-	end
-	table.clear(processedTextureInstances)
-
-	for effObj, origEnabled in pairs(savedAuraEffects) do
-		pcall(function()
-			if effObj and effObj.Parent and isAuraEffectInstance(effObj) then
-				effObj.Enabled = origEnabled
-			end
-		end)
-		savedAuraEffects[effObj] = nil
-	end
-
-	for partObj, origMod in pairs(savedHiddenPlayerParts) do
-		pcall(function()
-			if partObj and partObj.Parent and partObj:IsA("BasePart") then
-				partObj.LocalTransparencyModifier = origMod
-			end
-		end)
-		savedHiddenPlayerParts[partObj] = nil
-	end
-	for decalObj, origTrans in pairs(savedHiddenPlayerDecals) do
-		pcall(function()
-			if decalObj and decalObj.Parent and (decalObj:IsA("Decal") or decalObj:IsA("Texture")) then
-				decalObj.Transparency = origTrans
-			end
-		end)
-		savedHiddenPlayerDecals[decalObj] = nil
-	end
-	for guiObj, origGuiEnabled in pairs(savedHiddenPlayerGuis) do
-		pcall(function()
-			if guiObj and guiObj.Parent and (guiObj:IsA("BillboardGui") or guiObj:IsA("SurfaceGui")) then
-				guiObj.Enabled = origGuiEnabled
-			end
-		end)
-		savedHiddenPlayerGuis[guiObj] = nil
-	end
-end
-
-trackConnection(workspace.DescendantAdded:Connect(function(desc)
-	if scriptDestroyed then return end
-	if lowTexturesEnabled then
-		applyLowTextureToInstance(desc)
-	end
-	if disableAurasEnabled then
-		applyDisableAuraToInstance(desc)
-	end
-	if hideOtherPlayersEnabled then
-		applyHidePlayerToInstance(desc)
-	end
-end))
-
-trackConnection(runService.Heartbeat:Connect(function()
-	if scriptDestroyed then return end
-
-	if autoPushupsEnabled and not isBossCombatActive() then
-		equipPushupsIfAllowed()
-	end
-
-	if not (disableAurasEnabled or hideOtherPlayersEnabled) then return end
-
-	if disableAurasEnabled then
-		for _, plr in ipairs(players:GetPlayers()) do
-			if (plr ~= lp or includeOwnCharacterAuras) and plr.Character then
-				for _, desc in ipairs(plr.Character:GetDescendants()) do
-					if isAuraEffectInstance(desc) and desc.Enabled then
-						if savedAuraEffects[desc] == nil then
-							savedAuraEffects[desc] = true
-						end
-						desc.Enabled = false
-					end
-				end
-			end
-		end
-	end
-
-	if hideOtherPlayersEnabled then
-		for _, plr in ipairs(players:GetPlayers()) do
-			if plr ~= lp and plr.Character then
-				for _, desc in ipairs(plr.Character:GetDescendants()) do
-					if desc:IsA("BasePart") and desc.LocalTransparencyModifier ~= 1 then
-						if savedHiddenPlayerParts[desc] == nil then
-							savedHiddenPlayerParts[desc] = desc.LocalTransparencyModifier
-						end
-						desc.LocalTransparencyModifier = 1
-					end
-				end
-			end
-		end
-	end
-end))
 
 -- =====================================================================
 -- CONTADOR SINCRONIZADO Y AUTO-COMPRA INDEPENDIENTE DE CANDY CANE SHOP
@@ -1976,6 +1559,120 @@ local function executePunch()
 end
 
 -- =====================================================================
+-- EQUIPAR PUSHUPS (UI MOVES MENU + TOOL EN BACKPACK)
+-- =====================================================================
+local lastPushupsUiClickClock = 0
+
+local function findPushupsMoveRow()
+	local pg = lp:FindFirstChild("PlayerGui")
+	local gameGui = pg and pg:FindFirstChild("gameGui")
+	local movesMenu = gameGui and gameGui:FindFirstChild("movesNewMenu")
+	local scrollingList = movesMenu
+		and movesMenu:FindFirstChild("Content")
+		and movesMenu.Content:FindFirstChild("List")
+		and movesMenu.Content.List:FindFirstChild("ScrollingFrame")
+
+	if scrollingList then
+		local direct = scrollingList:FindFirstChild("Pushups")
+		if direct then return direct end
+	end
+
+	if movesMenu then
+		for _, desc in ipairs(movesMenu:GetDescendants()) do
+			if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and string.lower(tostring(desc.Text or "")) == "pushups" then
+				local cur = desc.Parent
+				while cur and cur ~= movesMenu do
+					if cur:IsA("GuiObject") and cur.Parent == scrollingList then
+						return cur
+					end
+					cur = cur.Parent
+				end
+				if desc.Parent and desc.Parent:IsA("GuiObject") then
+					return desc.Parent
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function tryEquipPushupsFromMovesUi()
+	if scriptDestroyed then return false end
+	local now = os.clock()
+	if (now - lastPushupsUiClickClock) < 0.75 then
+		return false
+	end
+
+	local clickedEquip = false
+	pcall(function()
+		local row = findPushupsMoveRow()
+		if not row then return end
+
+		for _, desc in ipairs(row:GetDescendants()) do
+			if desc:IsA("GuiButton") then
+				local btnText = ""
+				if desc:IsA("TextButton") then
+					btnText = tostring(desc.Text or "")
+				else
+					local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
+					if lbl then
+						btnText = tostring(lbl.Text or "")
+					end
+				end
+
+				local lowerTxt = string.lower(btnText)
+				if lowerTxt == "equip" then
+					lastPushupsUiClickClock = now
+					fireGuiButtonReliable(desc)
+					clickedEquip = true
+					break
+				end
+			end
+		end
+	end)
+	return clickedEquip
+end
+
+local function equipPushupsToolNow()
+	if scriptDestroyed then return false end
+	local equipped = false
+	pcall(function()
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local backpack = lp:FindFirstChild("Backpack")
+		if not char or not hum then return end
+
+		local activeTool = char:FindFirstChild("Pushups")
+		if activeTool and activeTool:IsA("Tool") then
+			equipped = true
+			return
+		end
+
+		local bpTool = backpack and backpack:FindFirstChild("Pushups")
+		if bpTool and bpTool:IsA("Tool") then
+			hum:EquipTool(bpTool)
+			equipped = true
+		end
+	end)
+	return equipped
+end
+
+local function maintainPushupsEquipped()
+	if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
+	if autoBossEnabled or xmasAutoBossEnabled or xmasClaimingChest then return end
+
+	pcall(function()
+		local char = lp.Character
+		local hasPushupsEquipped = char and char:FindFirstChild("Pushups") ~= nil
+		if not hasPushupsEquipped then
+			tryEquipPushupsFromMovesUi()
+			equipPushupsToolNow()
+		end
+	end)
+end
+
+-- =====================================================================
 -- REBIRTH SILENCIOSO
 -- =====================================================================
 local function executeRebirthAttempt()
@@ -2013,20 +1710,21 @@ trackConnection(lp.CharacterAdded:Connect(function(newChar)
 	if scriptDestroyed then return end
 	table.clear(expandedPunchParts)
 
+	if alwaysEquipPushupsEnabled then
+		task.defer(function()
+			if not scriptDestroyed and alwaysEquipPushupsEnabled then
+				tryEquipPushupsFromMovesUi()
+				equipPushupsToolNow()
+			end
+		end)
+	end
+
 	if flyEnabled then
 		task.wait(0.25)
 		if scriptDestroyed then return end
 		setFlyState(true)
 	else
 		cleanupFlyInstances()
-	end
-
-	if autoPushupsEnabled then
-		newChar:WaitForChild("Humanoid", 5)
-		task.wait(0.2)
-		if not scriptDestroyed and not isBossCombatActive() then
-			equipPushupsIfAllowed()
-		end
 	end
 
 	if not antiRecoveryEnabled or scriptDestroyed then return end
@@ -2043,7 +1741,7 @@ trackConnection(lp.CharacterAdded:Connect(function(newChar)
 end))
 
 -- =====================================================================
--- CONTROLES DE APARTADO: FAST FARM & REBIRTH + PUSHUPS
+-- CONTROLES DE APARTADO: FAST FARM & REBIRTH
 -- =====================================================================
 repRebirthTab:AddSwitch("Auto Rebirth (Silent)", function(state)
 	if scriptDestroyed then return end
@@ -2060,11 +1758,20 @@ repRebirthTab:AddSwitch("Auto Rebirth (Silent)", function(state)
 	end
 end)
 
-repRebirthTab:AddSwitch("Auto Pushups (Keep Equipped)", function(state)
+repRebirthTab:AddSwitch("Always Equip Pushups", function(state)
 	if scriptDestroyed then return end
-	autoPushupsEnabled = state
-	if state and not isBossCombatActive() then
-		equipPushupsIfAllowed()
+	alwaysEquipPushupsEnabled = state
+	updateRepRebirthStatus()
+	if state then
+		trackThread(task.spawn(function()
+			tryEquipPushupsFromMovesUi()
+			equipPushupsToolNow()
+			while alwaysEquipPushupsEnabled and not scriptDestroyed do
+				maintainPushupsEquipped()
+				task.wait(0.35)
+			end
+			updateRepRebirthStatus()
+		end))
 	end
 end)
 
@@ -2148,13 +1855,9 @@ local function runFastRepBurst(count)
 
 		for _ = 1, times do
 			if scriptDestroyed then return end
-			if autoPushupsEnabled and not isBossCombatActive() then
-				activatePushupsIfAllowed()
-			else
-				for _, child in ipairs(char:GetChildren()) do
-					if child:IsA("Tool") then
-						child:Activate()
-					end
+			for _, child in ipairs(char:GetChildren()) do
+				if child:IsA("Tool") then
+					child:Activate()
 				end
 			end
 
@@ -2269,34 +1972,6 @@ trackThread(task.spawn(function()
 end))
 
 -- =====================================================================
--- CONTROLES DE APARTADO: FPS BOOST (TEXTURAS, AURAS Y JUGADORES)
--- =====================================================================
-fpsTab:AddSwitch("Reduce Textures", function(state)
-	if scriptDestroyed then return end
-	setLowTexturesState(state)
-end)
-
-fpsTab:AddSwitch("Disable Auras", function(state)
-	if scriptDestroyed then return end
-	setDisableAurasState(state)
-end)
-
-fpsTab:AddSwitch("Include My Character Auras", function(state)
-	if scriptDestroyed then return end
-	includeOwnCharacterAuras = state
-	if disableAurasEnabled then
-		setDisableAurasState(true)
-	else
-		updateFpsSummaryLabel()
-	end
-end)
-
-fpsTab:AddSwitch("Hide Other Players", function(state)
-	if scriptDestroyed then return end
-	setHideOtherPlayersState(state)
-end)
-
--- =====================================================================
 -- CONTROLES DE APARTADO: AUTO BOSS (SOLO UNA OPCIÓN)
 -- =====================================================================
 bossTab:AddSwitch("Auto Boss", function(state)
@@ -2315,9 +1990,6 @@ bossTab:AddSwitch("Auto Boss", function(state)
 		restorePunchHitboxes()
 		activeBossTarget = nil
 		setLabelIfChanged(bossStatusLabel, "bossStatus", "Boss: Off")
-		if autoPushupsEnabled and not isBossCombatActive() then
-			equipPushupsIfAllowed()
-		end
 		return
 	end
 
@@ -2357,9 +2029,6 @@ bossTab:AddSwitch("Auto Boss", function(state)
 				activeBossTarget = nil
 				setLabelIfChanged(bossStatusLabel, "bossStatus", "Boss: Waiting...")
 				setLabelIfChanged(bossHpLabel, "bossHp", "HP: -- / --")
-				if autoPushupsEnabled then
-					equipPushupsIfAllowed()
-				end
 			end
 			task.wait(0.08)
 		end
@@ -2414,9 +2083,6 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 			restorePunchHitboxes()
 		end
 		setLabelIfChanged(xmasBossStatusLabel, "xmasBossStatus", "Christmas Boss: Off")
-		if autoPushupsEnabled and not isBossCombatActive() then
-			equipPushupsIfAllowed()
-		end
 		return
 	end
 
@@ -2469,9 +2135,6 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 				else
 					setLabelIfChanged(xmasBossStatusLabel, "xmasBossStatus", "Christmas Boss: Waiting (" .. selectedChristmasBoss .. ")...")
 					setLabelIfChanged(xmasBossHpLabel, "xmasBossHp", "HP: -- / --")
-					if autoPushupsEnabled then
-						equipPushupsIfAllowed()
-					end
 				end
 			end
 			task.wait(0.08)
@@ -2520,12 +2183,7 @@ local hubKeywords = {
 	"noclip boss chests",
 	"auto claim boss chest",
 	"fast farm & rebirth",
-	"auto pushups (keep equipped)",
-	"fps boost",
-	"reduce textures",
-	"disable auras",
-	"include my character auras",
-	"hide other players",
+	"always equip pushups",
 	"fly speed controller",
 	"reps/s controller",
 	"close script",
@@ -2624,12 +2282,12 @@ local function closeScriptCompletely()
 	xmasAutoBossEnabled = false
 	xmasClaimingChest = false
 	chestNoClipEnabled = false
-	autoPushupsEnabled = false
 	autoBuySugarStarAuraEnabled = false
 	autoBuyFestiveTraitEnabled = false
 	pendingRestockBuyWindow = false
 	autoRebirthEnabled = false
 	fastRepEnabled = false
+	alwaysEquipPushupsEnabled = false
 	autoRejoinEnabled = false
 	antiRecoveryEnabled = false
 	flyEnabled = false
@@ -2673,7 +2331,6 @@ local function closeScriptCompletely()
 		activeThreads[i] = nil
 	end
 
-	cleanupFpsOptimizations()
 	cleanupFlyInstances()
 	restorePunchHitboxes()
 	restoreChestCollisions()
