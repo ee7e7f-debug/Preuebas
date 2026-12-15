@@ -1559,8 +1559,28 @@ local function executePunch()
 end
 
 -- =====================================================================
--- EQUIPAR PUSHUPS SIEMPRE (UI MOVES MENU + TOOL EN BACKPACK)
+-- EQUIPAR PUSHUPS UNA VEZ Y RE-EQUIPAR SOLO SI SE QUITA
 -- =====================================================================
+local nextPushupsUiAttemptClock = 0
+
+local function isPushupsUnlockedInMoves()
+	local char = lp.Character
+	if char and char:FindFirstChild("Pushups") then
+		return true
+	end
+	local backpack = lp:FindFirstChild("Backpack")
+	if backpack and backpack:FindFirstChild("Pushups") then
+		return true
+	end
+	return false
+end
+
+local function isPushupsHeldByCharacter()
+	local char = lp.Character
+	local tool = char and char:FindFirstChild("Pushups")
+	return tool ~= nil and tool:IsA("Tool")
+end
+
 local function findPushupsMoveRow()
 	local pg = lp:FindFirstChild("PlayerGui")
 	local gameGui = pg and pg:FindFirstChild("gameGui")
@@ -1595,53 +1615,44 @@ local function findPushupsMoveRow()
 	return nil
 end
 
-local function tryEquipPushupsFromMovesUi()
-	if scriptDestroyed then return false end
-	local clickedEquip = false
-	pcall(function()
-		local row = findPushupsMoveRow()
-		if not row then return end
-
-		for _, desc in ipairs(row:GetDescendants()) do
-			if desc:IsA("GuiButton") then
-				local btnText = ""
-				if desc:IsA("TextButton") then
-					btnText = tostring(desc.Text or "")
-				else
-					local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
-					if lbl then
-						btnText = tostring(lbl.Text or "")
-					end
-				end
-
-				local lowerTxt = string.lower(btnText)
-				if lowerTxt == "equip" then
-					fireGuiButtonReliable(desc)
-					clickedEquip = true
-					break
+local function getPushupsRowActionState(row)
+	if not row then return nil, nil end
+	for _, desc in ipairs(row:GetDescendants()) do
+		if desc:IsA("GuiButton") then
+			local rawTxt = ""
+			if desc:IsA("TextButton") then
+				rawTxt = tostring(desc.Text or "")
+			else
+				local lbl = desc:FindFirstChildWhichIsA("TextLabel", true)
+				if lbl then
+					rawTxt = tostring(lbl.Text or "")
 				end
 			end
+			local lowerTxt = string.gsub(string.lower(rawTxt), "^%s*(.-)%s*$", "%1")
+			if lowerTxt == "equip" then
+				return "equip", desc
+			elseif lowerTxt == "unequip" then
+				return "unequip", desc
+			end
 		end
-	end)
-	return clickedEquip
+	end
+	return nil, nil
 end
 
-local function equipPushupsToolNow()
+local function equipPushupsToolFromBackpack()
 	if scriptDestroyed then return false end
+	if isPushupsHeldByCharacter() then
+		return true
+	end
+
 	local equipped = false
 	pcall(function()
 		local char = lp.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local backpack = lp:FindFirstChild("Backpack")
-		if not char or not hum then return end
+		if not char or not hum or not backpack then return end
 
-		local activeTool = char:FindFirstChild("Pushups")
-		if activeTool and activeTool:IsA("Tool") then
-			equipped = true
-			return
-		end
-
-		local bpTool = backpack and backpack:FindFirstChild("Pushups")
+		local bpTool = backpack:FindFirstChild("Pushups")
 		if bpTool and bpTool:IsA("Tool") then
 			hum:EquipTool(bpTool)
 			equipped = true
@@ -1655,8 +1666,36 @@ local function maintainPushupsEquipped()
 	if autoBossEnabled or xmasAutoBossEnabled or xmasClaimingChest then return end
 
 	pcall(function()
-		tryEquipPushupsFromMovesUi()
-		equipPushupsToolNow()
+		-- 1) Si ya está equipada en la mano del personaje, no hacer nada para no desequiparla
+		if isPushupsHeldByCharacter() then
+			return
+		end
+
+		-- 2) Si está desbloqueada en el Backpack (solo guardada), equiparla al personaje
+		if equipPushupsToolFromBackpack() then
+			return
+		end
+
+		-- 3) Si fue quitada desde el menú Moves (no está en Character ni Backpack), pulsar Equip una vez y esperar confirmación
+		local now = os.clock()
+		if now < nextPushupsUiAttemptClock then
+			return
+		end
+
+		local row = findPushupsMoveRow()
+		local state, btn = getPushupsRowActionState(row)
+		if state == "equip" and btn then
+			nextPushupsUiAttemptClock = now + 0.8
+			fireGuiButtonReliable(btn)
+			task.delay(0.15, function()
+				if not scriptDestroyed and alwaysEquipPushupsEnabled and not autoBossEnabled and not xmasAutoBossEnabled then
+					equipPushupsToolFromBackpack()
+				end
+			end)
+		elseif state == "unequip" then
+			nextPushupsUiAttemptClock = now + 0.4
+			equipPushupsToolFromBackpack()
+		end
 	end)
 end
 
@@ -1697,12 +1736,12 @@ end
 trackConnection(lp.CharacterAdded:Connect(function(newChar)
 	if scriptDestroyed then return end
 	table.clear(expandedPunchParts)
+	nextPushupsUiAttemptClock = 0
 
 	if alwaysEquipPushupsEnabled then
-		task.defer(function()
+		task.delay(0.25, function()
 			if not scriptDestroyed and alwaysEquipPushupsEnabled then
-				tryEquipPushupsFromMovesUi()
-				equipPushupsToolNow()
+				maintainPushupsEquipped()
 			end
 		end)
 	end
@@ -1749,12 +1788,13 @@ end)
 repRebirthTab:AddSwitch("Always Equip Pushups", function(state)
 	if scriptDestroyed then return end
 	alwaysEquipPushupsEnabled = state
+	nextPushupsUiAttemptClock = 0
 	updateRepRebirthStatus()
 	if state then
 		trackThread(task.spawn(function()
 			while alwaysEquipPushupsEnabled and not scriptDestroyed do
 				maintainPushupsEquipped()
-				task.wait(0.15)
+				task.wait(0.2)
 			end
 			updateRepRebirthStatus()
 		end))
