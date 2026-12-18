@@ -335,6 +335,8 @@ local xmasHeightAboveTop = 18
 local selectedChristmasBoss = "Auto (Nearest)"
 local selectedSecondChristmasBoss = "None"
 local activeBossSlot = 1 -- 1 = prioridad al primer selector, 2 = segundo selector
+local secondBossSwitchDelay = 3 -- Pausa de 3s antes de cambiar al 2do boss
+local pendingSecondBossClock = 0
 local originalChestCollideStates = {}
 local processedNoClipParts = {}
 
@@ -1292,33 +1294,47 @@ local function findChristmasBossByOption(optionName)
 	return bestBoss
 end
 
--- Prioridad: primero Boss 1 (si está vivo), si no, Boss 2 (si está configurado y vivo)
+-- Prioridad: primero Boss 1 (si está vivo), si no, espera 3s antes de pasar al Boss 2
 local function findActiveChristmasBoss()
+	local now = os.clock()
+
 	if activeBossSlot == 1 then
 		local boss1 = findChristmasBossByOption(selectedChristmasBoss)
 		if boss1 then
-			return boss1, 1
+			pendingSecondBossClock = 0
+			return boss1, 1, 0
 		end
 		if selectedSecondChristmasBoss ~= "None" then
 			local boss2 = findChristmasBossByOption(selectedSecondChristmasBoss)
 			if boss2 then
-				activeBossSlot = 2
-				return boss2, 2
+				if pendingSecondBossClock == 0 then
+					pendingSecondBossClock = now + secondBossSwitchDelay
+				end
+				local remaining = pendingSecondBossClock - now
+				if remaining <= 0 then
+					pendingSecondBossClock = 0
+					activeBossSlot = 2
+					return boss2, 2, 0
+				end
+				return nil, 1, remaining
 			end
 		end
-		return nil, 1
+		pendingSecondBossClock = 0
+		return nil, 1, 0
 	else
 		local boss2 = findChristmasBossByOption(selectedSecondChristmasBoss)
 		if boss2 then
-			return boss2, 2
+			return boss2, 2, 0
 		end
 		local boss1 = findChristmasBossByOption(selectedChristmasBoss)
 		if boss1 then
 			activeBossSlot = 1
-			return boss1, 1
+			pendingSecondBossClock = 0
+			return boss1, 1, 0
 		end
 		activeBossSlot = 1
-		return nil, 1
+		pendingSecondBossClock = 0
+		return nil, 1, 0
 	end
 end
 
@@ -2219,6 +2235,7 @@ local xmasDropdown = xmasBossTab:AddDropdown("Select Christmas Boss", function(s
 	activeXmasBossTarget = nil
 	lastEngagedXmasBossName = nil
 	activeBossSlot = 1
+	pendingSecondBossClock = 0
 	refreshSelectedBossesLabel()
 end)
 
@@ -2229,6 +2246,7 @@ end
 local xmasSecondDropdown = xmasBossTab:AddDropdown("Select Second Christmas Boss", function(selectedOption)
 	if scriptDestroyed then return end
 	selectedSecondChristmasBoss = tostring(selectedOption or "None")
+	pendingSecondBossClock = 0
 	if activeBossSlot == 2 and selectedSecondChristmasBoss == "None" then
 		activeBossSlot = 1
 		activeXmasBossTarget = nil
@@ -2267,6 +2285,7 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 	xmasClaimingChest = false
 	lastEngagedXmasBossName = nil
 	activeBossSlot = 1
+	pendingSecondBossClock = 0
 
 	if not state or scriptDestroyed then
 		activeXmasBossTarget = nil
@@ -2302,7 +2321,7 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 				continue
 			end
 
-			local xBoss, slotUsed = findActiveChristmasBoss()
+			local xBoss, slotUsed, switchWaitRemaining = findActiveChristmasBoss()
 			if xBoss then
 				activeXmasBossTarget = xBoss
 				lastEngagedXmasBossName = xBoss.Name
@@ -2334,14 +2353,22 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 						forceEquipPushupsAfterChest()
 					end
 
-					-- Si terminó el boss 1 y hay boss 2 configurado, pasa al 2; si no, vuelve al 1
+					-- Si terminó el boss 1 y hay boss 2 configurado, arma la espera de 3s; si no, vuelve al 1
 					if activeBossSlot == 1 and selectedSecondChristmasBoss ~= "None" then
-						activeBossSlot = 2
+						pendingSecondBossClock = os.clock() + secondBossSwitchDelay
 					else
 						activeBossSlot = 1
+						pendingSecondBossClock = 0
 					end
 
 					xmasClaimingChest = false
+				elseif switchWaitRemaining and switchWaitRemaining > 0 then
+					setLabelIfChanged(
+						xmasBossStatusLabel,
+						"xmasBossStatus",
+						string.format("Switching to 2nd Boss in %.1fs...", switchWaitRemaining)
+					)
+					setLabelIfChanged(xmasBossHpLabel, "xmasBossHp", "HP: -- / --")
 				else
 					activeBossSlot = 1
 					local waitLabel = selectedChristmasBoss
