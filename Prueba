@@ -330,6 +330,7 @@ local chestNoClipEnabled = true
 local xmasBossTpConnection = nil
 local activeXmasBossTarget = nil
 local lastEngagedXmasBossName = nil
+local lastEngagedXmasBossSlot = 1
 local xmasClaimingChest = false
 local xmasHeightAboveTop = 18
 local selectedChristmasBoss = "Auto (Nearest)"
@@ -2243,6 +2244,7 @@ local xmasDropdown = xmasBossTab:AddDropdown("Select Christmas Boss", function(s
 	selectedChristmasBoss = tostring(selectedOption or "Auto (Nearest)")
 	activeXmasBossTarget = nil
 	lastEngagedXmasBossName = nil
+	lastEngagedXmasBossSlot = 1
 	activeBossSlot = 1
 	pendingSecondBossClock = 0
 	refreshSelectedBossesLabel()
@@ -2304,6 +2306,7 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 
 	xmasClaimingChest = false
 	lastEngagedXmasBossName = nil
+	lastEngagedXmasBossSlot = 1
 	activeBossSlot = 1
 	pendingSecondBossClock = 0
 
@@ -2345,6 +2348,7 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 			if xBoss then
 				activeXmasBossTarget = xBoss
 				lastEngagedXmasBossName = xBoss.Name
+				lastEngagedXmasBossSlot = slotUsed
 				local _, _, hpText = readBossHP(xBoss)
 				setLabelIfChanged(xmasBossHpLabel, "xmasBossHp", "HP: " .. hpText)
 				setLabelIfChanged(
@@ -2359,6 +2363,7 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 				if lastEngagedXmasBossName then
 					xmasClaimingChest = true
 					local engagedBossName = lastEngagedXmasBossName
+					local engagedSlot = lastEngagedXmasBossSlot
 					lastEngagedXmasBossName = nil
 
 					if xmasAutoClaimChestEnabled then
@@ -2373,7 +2378,8 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 						forceEquipPushupsAfterChest()
 					end
 
-					if activeBossSlot == 1 and isSecondBossActive() then
+					-- Si terminó el 1.º y el 2.º está activo, arma la pausa de 3s; si terminó el 2.º, vuelve al 1.º tras reclamar su cofre
+					if engagedSlot == 1 and isSecondBossActive() then
 						pendingSecondBossClock = os.clock() + secondBossSwitchDelay
 					else
 						activeBossSlot = 1
