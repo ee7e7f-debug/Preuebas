@@ -2373,7 +2373,6 @@ xmasBossTab:AddSwitch("Christmas Auto Boss", function(state)
 						forceEquipPushupsAfterChest()
 					end
 
-					-- Si terminó el boss 1 y el 2.º está activo, arma la espera de 3s; si no, vuelve al 1
 					if activeBossSlot == 1 and isSecondBossActive() then
 						pendingSecondBossClock = os.clock() + secondBossSwitchDelay
 					else
