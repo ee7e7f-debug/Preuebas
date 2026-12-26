@@ -1,4 +1,3 @@
--- Servicios necesarios
 local players = game:GetService("Players")
 local replicatedStorage = game:GetService("ReplicatedStorage")
 local workspace = game:GetService("Workspace")
@@ -8,10 +7,19 @@ local guiService = game:GetService("GuiService")
 local userInputService = game:GetService("UserInputService")
 local virtualUser = game:GetService("VirtualUser")
 local teleportService = game:GetService("TeleportService")
+
 local lp = players.LocalPlayer
+if not lp then
+	players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	lp = players.LocalPlayer
+end
+
+local rawScriptUrl = "https://raw.githubusercontent.com/ee7e7f-debug/Script-/refs/heads/main/Script"
+local autoQueueOnTeleportEnabled = true
+local queuedForTeleport = false
 
 if getgenv then
-    getgenv()._ShockHubClosed = false
+	getgenv()._ShockHubClosed = false
 end
 
 local autoRejoinEnabled = false
@@ -20,62 +28,130 @@ local lastSafeCFrame = nil
 local scriptDestroyed = false
 local activeConnections = {}
 local activeThreads = {}
-local createdGuis = {}
+local hubTrackedInstances = {}
 
 local function trackConnection(conn)
-    if conn then table.insert(activeConnections, conn) end
-    return conn
+	if conn then table.insert(activeConnections, conn) end
+	return conn
 end
 
 local function trackThread(th)
-    if th then table.insert(activeThreads, th) end
-    return th
+	if th then table.insert(activeThreads, th) end
+	return th
 end
 
 local function getAllGuiRoots()
-    local roots = {}
-    pcall(function()
-        local pg = lp:FindFirstChild("PlayerGui")
-        if pg then table.insert(roots, pg) end
-    end)
-    pcall(function()
-        if coreGui then table.insert(roots, coreGui) end
-    end)
-    for _, fnName in ipairs({ "gethui", "gethiddenui", "get_hidden_gui" }) do
-        local fn = (getgenv and getgenv()[fnName]) or rawget(_G, fnName)
-        if typeof(fn) == "function" then
-            pcall(function()
-                local res = fn()
-                if typeof(res) == "Instance" then
-                    table.insert(roots, res)
-                elseif typeof(res) == "table" then
-                    for _, item in ipairs(res) do
-                        if typeof(item) == "Instance" then table.insert(roots, item) end
-                    end
-                end
-            end)
-        end
-    end
-    return roots
+	local roots = {}
+	pcall(function()
+		local pg = lp:FindFirstChild("PlayerGui")
+		if pg then table.insert(roots, pg) end
+	end)
+	pcall(function()
+		if coreGui then table.insert(roots, coreGui) end
+	end)
+	for _, fnName in ipairs({ "gethui", "gethiddenui", "get_hidden_gui" }) do
+		local fn = (getgenv and getgenv()[fnName]) or rawget(_G, fnName)
+		if typeof(fn) == "function" then
+			pcall(function()
+				local res = fn()
+				if typeof(res) == "Instance" then
+					table.insert(roots, res)
+				elseif typeof(res) == "table" then
+					for _, item in ipairs(res) do
+						if typeof(item) == "Instance" then table.insert(roots, item) end
+					end
+				end
+			end)
+		end
+	end
+	return roots
 end
 
--- Carga segura de librería UI
+local function getQueueTeleportFunction()
+	for _, name in ipairs({ "queue_on_teleport", "queueonteleport" }) do
+		local fn = (getgenv and getgenv()[name]) or rawget(_G, name)
+		if typeof(fn) == "function" then return fn end
+	end
+	if typeof(syn) == "table" and typeof(syn.queue_on_teleport) == "function" then
+		return syn.queue_on_teleport
+	end
+	return nil
+end
+
+local function queueScriptForNextServer()
+	if not autoQueueOnTeleportEnabled or scriptDestroyed or queuedForTeleport then return end
+	if getgenv and getgenv()._ShockHubClosed then return end
+	local qFn = getQueueTeleportFunction()
+	if not qFn then return end
+	pcall(function()
+		local payload = 'if not (getgenv and getgenv()._ShockHubClosed) then loadstring(game:HttpGet("' .. rawScriptUrl .. '", true))() end'
+		qFn(payload)
+		queuedForTeleport = true
+	end)
+end
+
+pcall(function()
+	trackConnection(lp.OnTeleport:Connect(function(state)
+		if scriptDestroyed or not autoQueueOnTeleportEnabled then return end
+		if state == Enum.TeleportState.Started or state == Enum.TeleportState.InProgress or state == Enum.TeleportState.WaitingForServer then
+			queueScriptForNextServer()
+		end
+	end))
+end)
+
+pcall(function()
+	trackConnection(lp.Idled:Connect(function()
+		if scriptDestroyed then return end
+		virtualUser:CaptureController()
+		virtualUser:ClickButton2(Vector2.new())
+	end))
+end)
+
+local function doRejoin()
+	if rejoinInProgress or scriptDestroyed then return end
+	rejoinInProgress = true
+	queueScriptForNextServer()
+	pcall(function()
+		task.wait(2)
+		if #players:GetPlayers() <= 1 then
+			teleportService:Teleport(game.PlaceId, lp)
+		else
+			teleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, lp)
+		end
+	end)
+	task.wait(5)
+	rejoinInProgress = false
+end
+
+pcall(function()
+	trackConnection(guiService.ErrorMessageChanged:Connect(function()
+		if scriptDestroyed or not autoRejoinEnabled then return end
+		if guiService:GetErrorMessage() ~= "" then doRejoin() end
+	end))
+end)
+
+local function safeHttpLoad(url)
+	local getter = game.HttpGet or (syn and syn.request)
+	assert(typeof(getter) == "function", "HttpGet no disponible")
+	local src = game:HttpGet(url, true)
+	local loader = loadstring(src)
+	assert(typeof(loader) == "function", "loadstring devolvio nil")
+	return loader()
+end
+
 local libOk, library = pcall(function()
-    local src = game:HttpGet("https://gist.githubusercontent.com/vyuxaqx/e041d7f5912c4dd2f65fe2d4f63f1641/raw/b362068b6c3ec3862b7c31bfce073500b44b99ed/eleriumLibraryMod.luau", true)
-    local loader = loadstring(src)
-    if typeof(loader) ~= "function" then error("loadstring devolvio nil") end
-    return loader()
+	return safeHttpLoad("https://gist.githubusercontent.com/vyuxaqx/e041d7f5912c4dd2f65fe2d4f63f1641/raw/b362068b6c3ec3862b7c31bfce073500b44b99ed/eleriumLibraryMod.luau")
 end)
 
 if not libOk or typeof(library) ~= "table" or typeof(library.AddWindow) ~= "function" then
-    warn("[Boss Hub] Fallo al cargar la librería UI:", tostring(library))
-    return
+	warn("[Boss & Utility Hub] Fallo al cargar UI:", tostring(library))
+	return
 end
 
 local window = library:AddWindow("Boss & Utility Hub", {
-    main_color = Color3.fromRGB(50, 50, 50),
-    min_size = Vector2.new(450, 380),
-    can_resize = true
+	main_color = Color3.fromRGB(50, 50, 50),
+	min_size = Vector2.new(450, 380),
+	can_resize = true
 })
 
 local bossTab = window:AddTab("Auto Boss")
@@ -89,11 +165,15 @@ local autoRebirthEnabled = false
 local fastRepEnabled = false
 local alwaysEquipPushupsEnabled = false
 local controlledSpeedEnabled = true
+local repsPerSecond = 35
+
 local windowPositionLocked = false
 local lockedWindowFrame, lockedWindowPosition = nil, nil
+
 local flyEnabled = false
 local flyConnection, flyBodyVelocity, flyBodyGyro = nil, nil, nil
-local flySpeed = 80
+local flySpeed, minFlySpeed, maxFlySpeed = 80, 10, 10000
+
 local autoBossEnabled = false
 local bossTpConnection, activeBossTarget = nil, nil
 local normalBossDistance = 10
@@ -113,262 +193,769 @@ local secondBossSwitchDelay = 3
 local pendingSlotSwitchTarget, pendingSlotSwitchClock = nil, 0
 local originalChestCollideStates = {}
 
--- Etiquetas
-local bossStatusLabel = bossTab:AddLabel("Boss: Esperando...")
+local CANDY_SHOP_CYCLE_SECONDS = 1200
+local topBarTimerLabel, topBarSearched = nil, false
+local anchorShopSeconds, anchorShopClock, lastReadShopSeconds, previousRemainingShopSeconds = nil, nil, nil, nil
+local autoBuySugarStarAuraEnabled = false
+local autoBuyFestiveTraitEnabled = false
+local pendingRestockBuyWindow = false
+
+local christmasBossNames = {
+	["cookie crusher"] = true,
+	["frostfang yeti"] = true,
+	["peppermint commander"] = true,
+	["krampus warlord"] = true,
+	["north star titan"] = true,
+}
+local christmasBossOptions = {
+	"Auto (Nearest)", "Cookie Crusher", "Frostfang Yeti",
+	"Peppermint Commander", "Krampus Warlord", "North Star Titan",
+}
+local secondChristmasBossOptions = {
+	"None", "Cookie Crusher", "Frostfang Yeti",
+	"Peppermint Commander", "Krampus Warlord", "North Star Titan",
+}
+local christmasChestMarkerByBoss = {
+	["cookie crusher"] = "Chest_CookieCrate_T1_FXAttach",
+	["frostfang yeti"] = "Chest_FrostfangChest_T2_FXAttach",
+	["peppermint commander"] = "Chest_PeppermintChest_T3_FXAttach",
+	["krampus warlord"] = "Chest_KrampusStrongbox_T4_FXAttach",
+	["north star titan"] = "Chest_NorthStarVault_T5_FXAttach",
+}
+local chestPartKeywords = { "chest", "crate", "vault", "strongbox", "gingerbreadhouse", "reward", "loot", "drop" }
+
+-- Labels
+local bossStatusLabel = bossTab:AddLabel("Boss: Waiting...")
 local bossHpLabel = bossTab:AddLabel("HP: -- / --")
-local xmasBossSelectedLabel = xmasBossTab:AddLabel("Seleccionado: Auto (Nearest) | 2nd: OFF")
-local xmasBossStatusLabel = xmasBossTab:AddLabel("Christmas Boss: Esperando...")
+local candyShopTimerLabel = xmasBossTab:AddLabel("Candy Cane Shop Reset: --:--")
+local xmasBossSelectedLabel = xmasBossTab:AddLabel("Selected Boss: Auto (Nearest) | 2nd: OFF")
+local xmasBossStatusLabel = xmasBossTab:AddLabel("Christmas Boss: Waiting...")
 local xmasBossHpLabel = xmasBossTab:AddLabel("HP: -- / --")
+local autoBuyStatusLabel = autoBuyTab:AddLabel("Active: None")
 local repRebirthStatusLabel = repRebirthTab:AddLabel("Rebirth: OFF | Fast Rep: OFF | Pushups: OFF")
 
 local cacheLabels = {}
 local function setLabelIfChanged(lbl, key, txt)
-    if scriptDestroyed or not lbl then return end
-    if cacheLabels[key] ~= txt then
-        cacheLabels[key] = txt
-        pcall(function() lbl.Text = txt end)
-    end
+	if scriptDestroyed or not lbl then return end
+	if cacheLabels[key] ~= txt then
+		cacheLabels[key] = txt
+		pcall(function() lbl.Text = txt end)
+	end
+end
+
+local function isSecondBossActive()
+	return secondBossEnabled and selectedSecondChristmasBoss ~= "None"
+end
+
+local function refreshSelectedBossesLabel()
+	local secondText = isSecondBossActive() and (selectedSecondChristmasBoss .. " (ON)") or "OFF"
+	setLabelIfChanged(xmasBossSelectedLabel, "xmasSel", "Selected Boss: " .. selectedChristmasBoss .. " | 2nd: " .. secondText)
+end
+
+local function updateAutoBuySummaryLabel(extraDetail)
+	if scriptDestroyed then return end
+	local items = {}
+	if autoBuySugarStarAuraEnabled then table.insert(items, "Sugar Star Ascension Aura") end
+	if autoBuyFestiveTraitEnabled then table.insert(items, "Festive Trait")
+	local txt = "Active: " .. (#items > 0 and table.concat(items, " + ") or "None")
+	if extraDetail and extraDetail ~= "" then txt = txt .. " | " .. extraDetail end
+	setLabelIfChanged(autoBuyStatusLabel, "buy", txt)
+end
+
+local function updateRepRebirthStatus()
+	if scriptDestroyed then return end
+	setLabelIfChanged(
+		repRebirthStatusLabel,
+		"rep",
+		"Rebirth: " .. (autoRebirthEnabled and "ON" or "OFF")
+			.. " | Fast Rep: " .. (fastRepEnabled and "ON" or "OFF")
+			.. " | Pushups: " .. (alwaysEquipPushupsEnabled and "ON" or "OFF")
+	)
 end
 
 -- Bloqueo de ventana
 local function findHubMainFrame()
-    for _, root in ipairs(getAllGuiRoots()) do
-        for _, desc in ipairs(root:GetDescendants()) do
-            if desc:IsA("TextLabel") and desc.Text == "Boss & Utility Hub" then
-                local cur = desc.Parent
-                while cur and cur ~= root do
-                    if cur:IsA("Frame") and cur.AbsoluteSize.X >= 300 and cur.AbsoluteSize.Y >= 200 then
-                        return cur
-                    end
-                    cur = cur.Parent
-                end
-            end
-        end
-    end
-    return nil
+	for _, root in ipairs(getAllGuiRoots()) do
+		for _, desc in ipairs(root:GetDescendants()) do
+			if desc:IsA("TextLabel") and desc.Text == "Boss & Utility Hub" then
+				local cur = desc.Parent
+				while cur and cur ~= root do
+					if cur:IsA("Frame") and cur.AbsoluteSize.X >= 300 and cur.AbsoluteSize.Y >= 200 then
+						return cur
+					end
+					cur = cur.Parent
+				end
+			end
+		end
+	end
+	return nil
 end
 
 local function setWindowLock(locked)
-    windowPositionLocked = locked and not scriptDestroyed
-    if windowPositionLocked then
-        local f = findHubMainFrame()
-        if f then lockedWindowFrame, lockedWindowPosition = f, f.Position end
-    else
-        lockedWindowFrame, lockedWindowPosition = nil, nil
-    end
+	windowPositionLocked = locked and not scriptDestroyed
+	if windowPositionLocked then
+		local f = findHubMainFrame()
+		if f then lockedWindowFrame, lockedWindowPosition = f, f.Position end
+	else
+		lockedWindowFrame, lockedWindowPosition = nil, nil
+	end
 end
 
 local function enforceWindowLock()
-    if not windowPositionLocked or scriptDestroyed then return end
-    if not lockedWindowFrame or not lockedWindowFrame.Parent then
-        lockedWindowFrame = findHubMainFrame()
-    end
-    if lockedWindowFrame and lockedWindowPosition and lockedWindowFrame.Position ~= lockedWindowPosition then
-        pcall(function() lockedWindowFrame.Position = lockedWindowPosition end)
-    end
+	if not windowPositionLocked or scriptDestroyed then return end
+	if not lockedWindowFrame or not lockedWindowFrame.Parent then
+		lockedWindowFrame = findHubMainFrame()
+	end
+	if lockedWindowFrame and lockedWindowPosition and lockedWindowFrame.Position ~= lockedWindowPosition then
+		pcall(function() lockedWindowFrame.Position = lockedWindowPosition end)
+	end
 end
 
--- NoClip Cofres
+-- Candy Cane Shop
+local function formatSecondsToMMSS(sec)
+	if typeof(sec) ~= "number" or sec < 0 then return "--:--" end
+	local c = math.max(0, math.floor(sec + 0.5))
+	return string.format("%02d:%02d", math.floor(c / 60), c % 60)
+end
+
+local function parseTimerToSeconds(text)
+	if typeof(text) ~= "string" then return nil end
+	local h, m, s = text:match("(%d+):(%d+):(%d+)")
+	if h then return (tonumber(h) * 3600) + (tonumber(m) * 60) + tonumber(s) end
+	local mm, ss = text:match("(%d+):(%d+)")
+	if mm then return (tonumber(mm) * 60) + tonumber(ss) end
+	return nil
+end
+
+local function fireGuiButtonReliable(btn)
+	if not btn or not btn:IsA("GuiButton") then return end
+	if typeof(firesignal) == "function" then
+		pcall(function()
+			firesignal(btn.MouseButton1Click)
+			firesignal(btn.Activated)
+		end)
+	end
+end
+
+local function buySingleShopItem(rowName, displayName, triggerTag)
+	if scriptDestroyed then return end
+	pcall(function()
+		updateAutoBuySummaryLabel("Buying " .. displayName .. " (" .. tostring(triggerTag) .. ")")
+		local shopGui = lp:FindFirstChild("PlayerGui") and lp.PlayerGui:FindFirstChild("christmasShopGui")
+		local rowObj = shopGui and shopGui:FindFirstChild("Upgrades") and shopGui.Upgrades:FindFirstChild("Rows") and shopGui.Upgrades.Rows:FindFirstChild(rowName)
+		local btn = rowObj and rowObj:FindFirstChild("UpgradeButton")
+		if btn and btn:IsA("GuiButton") and btn.Active and btn.Visible then
+			fireGuiButtonReliable(btn)
+			updateAutoBuySummaryLabel("Clicked: " .. displayName)
+		else
+			updateAutoBuySummaryLabel(displayName .. ": Ready/Stock")
+		end
+	end)
+end
+
+local function getCandyShopRemainingSeconds()
+	local now = os.clock()
+	local liveSec = nil
+	pcall(function()
+		local shopGui = lp:FindFirstChild("PlayerGui") and lp.PlayerGui:FindFirstChild("christmasShopGui")
+		local lbl = shopGui and shopGui:FindFirstChild("Upgrades") and shopGui.Upgrades:FindFirstChild("Elements") and shopGui.Upgrades.Elements:FindFirstChild("RestockTimer")
+		if lbl and (lbl:IsA("TextLabel") or lbl:IsA("TextButton")) then
+			local sec = parseTimerToSeconds(lbl.Text)
+			if sec and sec >= 0 and sec <= CANDY_SHOP_CYCLE_SECONDS then liveSec = sec end
+		end
+	end)
+
+	local currentRemaining
+	if liveSec ~= nil and liveSec ~= lastReadShopSeconds then
+		lastReadShopSeconds, anchorShopSeconds, anchorShopClock, currentRemaining = liveSec, liveSec, now, liveSec
+	elseif anchorShopSeconds and anchorShopClock then
+		local rem = anchorShopSeconds - math.max(0, now - anchorShopClock)
+		if rem <= 0 then
+			local ok, st = pcall(function() return workspace:GetServerTimeNow() end)
+			local srv = (ok and typeof(st) == "number" and st > 0) and (CANDY_SHOP_CYCLE_SECONDS - (math.floor(st) % CANDY_SHOP_CYCLE_SECONDS)) or CANDY_SHOP_CYCLE_SECONDS
+			anchorShopSeconds, anchorShopClock, lastReadShopSeconds, currentRemaining = srv, now, nil, srv
+		else
+			currentRemaining = rem
+		end
+	else
+		local ok, st = pcall(function() return workspace:GetServerTimeNow() end)
+		local srv = (ok and typeof(st) == "number" and st > 0) and (CANDY_SHOP_CYCLE_SECONDS - (math.floor(st) % CANDY_SHOP_CYCLE_SECONDS)) or CANDY_SHOP_CYCLE_SECONDS
+		anchorShopSeconds, anchorShopClock, currentRemaining = srv, now, srv
+	end
+
+	if previousRemainingShopSeconds and currentRemaining and currentRemaining > (previousRemainingShopSeconds + 2) then
+		pendingRestockBuyWindow = true
+	end
+	previousRemainingShopSeconds = currentRemaining
+
+	if (autoBuySugarStarAuraEnabled or autoBuyFestiveTraitEnabled) and pendingRestockBuyWindow then
+		pendingRestockBuyWindow = false
+		if autoBuySugarStarAuraEnabled then
+			trackThread(task.spawn(function() buySingleShopItem("SugarStarAscensionAura", "Sugar Star Ascension Aura", "Restock") end))
+		end
+		if autoBuyFestiveTraitEnabled then
+			trackThread(task.spawn(function() buySingleShopItem("FestiveTrait", "Festive Trait", "Restock") end))
+		end
+	end
+	return currentRemaining
+end
+
+local function ensureTopBarTimerLabel()
+	if scriptDestroyed or topBarSearched then return topBarTimerLabel end
+	topBarSearched = true
+	pcall(function()
+		for _, root in ipairs(getAllGuiRoots()) do
+			for _, desc in ipairs(root:GetDescendants()) do
+				if desc:IsA("TextLabel") and desc.Text == "Boss & Utility Hub" and desc.Parent and desc.Parent:IsA("GuiObject") then
+					local badge = Instance.new("TextLabel")
+					badge.Name = "HubShopTimerBadge"
+					badge.BackgroundTransparency = 1
+					badge.AnchorPoint = Vector2.new(1, 0.5)
+					badge.Position = UDim2.new(1, -12, 0.5, 0)
+					badge.Size = UDim2.new(0.45, 0, 0.85, 0)
+					badge.TextXAlignment = Enum.TextXAlignment.Right
+					badge.Font = desc.Font
+					badge.TextSize = desc.TextSize
+					badge.TextColor3 = Color3.fromRGB(255, 215, 110)
+					badge.Text = "20:00"
+					badge.Parent = desc.Parent
+					topBarTimerLabel = badge
+					hubTrackedInstances[badge] = true
+					return
+				end
+			end
+		end
+	end)
+	return topBarTimerLabel
+end
+
+-- NoClip cofres
+local function isChestRelatedName(nameStr)
+	local lower = string.lower(tostring(nameStr or ""))
+	for _, kw in ipairs(chestPartKeywords) do
+		if string.find(lower, kw, 1, true) then return true end
+	end
+	return false
+end
+
 local function applyNoCollisionToChests()
-    if not chestNoClipEnabled or scriptDestroyed then return end
-    pcall(function()
-        local xmasGym = workspace:FindFirstChild("ChristmasGym")
-        local roots = {}
-        if xmasGym then
-            if xmasGym:FindFirstChild("Markers") then table.insert(roots, xmasGym.Markers) end
-            if xmasGym:FindFirstChild("Map") then table.insert(roots, xmasGym.Map) end
-        end
-        if workspace:FindFirstChild("BossChest") then table.insert(roots, workspace.BossChest) end
-        for _, r in ipairs(roots) do
-            for _, desc in ipairs(r:GetDescendants()) do
-                if desc:IsA("BasePart") then
-                    if originalChestCollideStates[desc] == nil then originalChestCollideStates[desc] = desc.CanCollide end
-                    if desc.CanCollide then desc.CanCollide = false end
-                end
-            end
-        end
-    end)
+	if not chestNoClipEnabled or scriptDestroyed then return end
+	pcall(function()
+		local xmasGym = workspace:FindFirstChild("ChristmasGym")
+		local roots = {}
+		if xmasGym then
+			if xmasGym:FindFirstChild("Markers") then table.insert(roots, xmasGym.Markers) end
+			if xmasGym:FindFirstChild("Map") then table.insert(roots, xmasGym.Map) end
+		end
+		if workspace:FindFirstChild("BossChest") then table.insert(roots, workspace.BossChest) end
+		for _, r in ipairs(roots) do
+			for _, desc in ipairs(r:GetDescendants()) do
+				if desc:IsA("BasePart") and (r.Name == "Markers" or r.Name == "BossChest" or isChestRelatedName(desc.Name)) then
+					if originalChestCollideStates[desc] == nil then originalChestCollideStates[desc] = desc.CanCollide end
+					if desc.CanCollide then desc.CanCollide = false end
+				end
+			end
+		end
+	end)
 end
 
 local function restoreChestCollisions()
-    for part, val in pairs(originalChestCollideStates) do
-        pcall(function() if part and part.Parent then part.CanCollide = val end end)
-        originalChestCollideStates[part] = nil
-    end
+	for part, val in pairs(originalChestCollideStates) do
+		pcall(function() if part and part.Parent then part.CanCollide = val end end)
+		originalChestCollideStates[part] = nil
+	end
 end
 
--- Funciones de Boss (Búsqueda global cacheada)
+-- Fly
+local flySpeedLabel = nil
+local function getFlatLook(cf)
+	local v = cf and cf.LookVector or Vector3.new(0, 0, -1)
+	local h = Vector3.new(v.X, 0, v.Z)
+	return h.Magnitude < 0.001 and Vector3.new(0, 0, -1) or h.Unit
+end
+
+local function stopFlyPhysicsOnly()
+	if flyConnection then flyConnection:Disconnect(); flyConnection = nil end
+	if flyBodyVelocity then pcall(function() flyBodyVelocity:Destroy() end); flyBodyVelocity = nil end
+	if flyBodyGyro then pcall(function() flyBodyGyro:Destroy() end); flyBodyGyro = nil end
+end
+
+local function setFlyState(enabled)
+	flyEnabled = enabled and not scriptDestroyed
+	stopFlyPhysicsOnly()
+	if flySpeedLabel then
+		flySpeedLabel.Text = "Fly Speed: " .. tostring(flySpeed) .. " / " .. tostring(maxFlySpeed) .. " | State: " .. (flyEnabled and "ON" or "OFF")
+	end
+	local char = lp.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not flyEnabled then
+		if hum then hum.PlatformStand = false end
+		return
+	end
+	if not hrp or not hum then flyEnabled = false; return end
+	pcall(function() hum.PlatformStand = true; hum:ChangeState(Enum.HumanoidStateType.Physics) end)
+
+	local bv = Instance.new("BodyVelocity"); bv.MaxForce = Vector3.new(1e8, 1e8, 1e8); bv.Parent = hrp; flyBodyVelocity = bv
+	local bg = Instance.new("BodyGyro"); bg.MaxTorque = Vector3.new(1e8, 1e8, 1e8); bg.P = 1e4; bg.D = 500; bg.Parent = hrp; flyBodyGyro = bg
+
+	flyConnection = runService.RenderStepped:Connect(function()
+		if not flyEnabled or scriptDestroyed then return end
+		local c = lp.Character
+		local h = c and c:FindFirstChild("HumanoidRootPart")
+		local u = c and c:FindFirstChildOfClass("Humanoid")
+		local cam = workspace.CurrentCamera
+		if not h or not u or not flyBodyVelocity or not flyBodyGyro then return end
+		local flatLook = getFlatLook(cam and cam.CFrame or h.CFrame)
+		local moveVec = Vector3.zero
+		if u.MoveDirection.Magnitude > 0.01 and cam then
+			local r = Vector3.new(cam.CFrame.RightVector.X, 0, cam.CFrame.RightVector.Z)
+			if r.Magnitude > 0.001 then r = r.Unit end
+			local fAmt = u.MoveDirection:Dot(flatLook)
+			moveVec = (flatLook * fAmt) + (r * u.MoveDirection:Dot(r)) + Vector3.new(0, cam.CFrame.LookVector.Y * fAmt, 0)
+			if moveVec.Magnitude > 1 then moveVec = moveVec.Unit end
+		end
+		local vBoost = (userInputService:IsKeyDown(Enum.KeyCode.Space) and 1 or 0)
+			- ((userInputService:IsKeyDown(Enum.KeyCode.LeftShift) or userInputService:IsKeyDown(Enum.KeyCode.LeftControl)) and 1 or 0)
+		local vel = (moveVec * flySpeed) + Vector3.new(0, vBoost * flySpeed, 0)
+		if vel.Magnitude > flySpeed then vel = vel.Unit * flySpeed end
+		flyBodyVelocity.Velocity = vel
+		flyBodyGyro.CFrame = CFrame.lookAt(h.Position, h.Position + flatLook, Vector3.yAxis)
+		lastSafeCFrame = h.CFrame
+	end)
+end
+
+-- Deteccion global cacheada de bosses
 local function getBossPart(model)
-    if not model then return nil end
-    local p = model:FindFirstChild("Boss") or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("RootPart") or model:FindFirstChild("Handle")
-    return (p and p:IsA("BasePart") and p) or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+	if not model then return nil end
+	local p = model:FindFirstChild("Boss") or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("RootPart") or model:FindFirstChild("Handle")
+	return (p and p:IsA("BasePart") and p) or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
 end
 
 local function readBossHP(model)
-    if not model or not model.Parent then return nil, nil, "-- / --" end
-    local hpObj = model:FindFirstChild("Health")
-    local maxObj = model:FindFirstChild("MaxHealth")
-    local cur = (hpObj and hpObj:IsA("ValueBase") and tonumber(hpObj.Value)) or tonumber(model:GetAttribute("Health"))
-    local maxV = (maxObj and maxObj:IsA("ValueBase") and tonumber(maxObj.Value)) or tonumber(model:GetAttribute("MaxHealth"))
-    if cur then
-        cur = math.max(0, cur)
-        local m = (maxV and maxV > 0) and maxV or math.max(100, cur)
-        return cur, m, string.format("%.0f / %.0f", cur, m)
-    end
-    return 100, 100, "Activo"
+	if not model or not model.Parent then return nil, nil, "-- / --" end
+	local hpObj = model:FindFirstChild("Health")
+	local maxObj = model:FindFirstChild("MaxHealth")
+	local cur = (hpObj and hpObj:IsA("ValueBase") and tonumber(hpObj.Value)) or tonumber(model:GetAttribute("Health"))
+	local maxV = (maxObj and maxObj:IsA("ValueBase") and tonumber(maxObj.Value)) or tonumber(model:GetAttribute("MaxHealth"))
+	if cur then
+		cur = math.max(0, cur)
+		local m = (maxV and maxV > 0) and maxV or math.max(100, cur)
+		return cur, m, string.format("%.0f / %.0f", cur, m)
+	end
+	local hum = model:FindFirstChildWhichIsA("Humanoid")
+	if hum and hum.MaxHealth > 0 then
+		return math.max(0, hum.Health), hum.MaxHealth, string.format("%.0f / %.0f", hum.Health, hum.MaxHealth)
+	end
+	return 100, 100, "Active"
 end
 
 local function isBossAlive(model)
-    if not model or not model:IsA("Model") or not model.Parent or players:GetPlayerFromCharacter(model) then return false end
-    if not getBossPart(model) or model:GetAttribute("BossEmerging") == true then return false end
-    local hum = model:FindFirstChildWhichIsA("Humanoid")
-    if hum and hum.Health <= 0 then return false end
-    local cur = readBossHP(model)
-    return cur == nil or cur > 0
+	if not model or not model:IsA("Model") or not model.Parent or players:GetPlayerFromCharacter(model) then return false end
+	if not getBossPart(model) or model:GetAttribute("BossEmerging") == true then return false end
+	local hum = model:FindFirstChildWhichIsA("Humanoid")
+	if hum and hum.Health <= 0 then return false end
+	local cur = readBossHP(model)
+	return cur == nil or cur > 0
 end
 
 local function matchesChristmasBossOption(model, optionName)
-    if not isBossAlive(model) or not optionName or optionName == "None" then return false end
-    local nLower = string.lower(model.Name or "")
-    local idLower = string.lower(tostring(model:GetAttribute("BossId") or ""))
-    if optionName ~= "Auto (Nearest)" then
-        local tLower = string.lower(optionName)
-        return nLower == tLower or string.find(nLower, tLower, 1, true) ~= nil or string.find(idLower, string.gsub(tLower, "%s+", ""), 1, true) ~= nil
-    end
-    return true
+	if not isBossAlive(model) or not optionName or optionName == "None" then return false end
+	local nLower = string.lower(model.Name or "")
+	local idLower = string.lower(tostring(model:GetAttribute("BossId") or ""))
+	if optionName ~= "Auto (Nearest)" then
+		local tLower = string.lower(optionName)
+		local tCompact = string.gsub(tLower, "%s+", "")
+		return nLower == tLower or string.find(nLower, tLower, 1, true) ~= nil or string.find(idLower, tCompact, 1, true) ~= nil
+	end
+	for k in pairs(christmasBossNames) do
+		local c = string.gsub(k, "%s+", "")
+		if nLower == k or string.find(nLower, c, 1, true) or string.find(idLower, c, 1, true) then return true end
+	end
+	return false
 end
 
 local bossScanCache = { lastScan = 0, interval = 0.45, arenaBoss = nil, xmasBosses = {} }
 
 local function scanWorkspaceBosses(force)
-    local now = os.clock()
-    if not force and (now - bossScanCache.lastScan) < bossScanCache.interval then return end
-    bossScanCache.lastScan = now
-    bossScanCache.arenaBoss = nil
-    table.clear(bossScanCache.xmasBosses)
+	local now = os.clock()
+	if not force and (now - bossScanCache.lastScan) < bossScanCache.interval then return end
+	bossScanCache.lastScan = now
+	bossScanCache.arenaBoss = nil
+	table.clear(bossScanCache.xmasBosses)
 
-    local arena = workspace:FindFirstChild("Events") and workspace.Events:FindFirstChild("BossArena")
-    if arena then
-        for _, desc in ipairs(arena:GetDescendants()) do
-            if desc:IsA("Model") and isBossAlive(desc) then bossScanCache.arenaBoss = desc; break end
-        end
-    end
+	local arena = workspace:FindFirstChild("Events") and workspace.Events:FindFirstChild("BossArena")
+	if arena then
+		for _, desc in ipairs(arena:GetDescendants()) do
+			if desc:IsA("Model") and isBossAlive(desc) then
+				bossScanCache.arenaBoss = desc
+				break
+			end
+		end
+	end
 
-    for _, desc in ipairs(workspace:GetDescendants()) do
-        if desc:IsA("Model") and isBossAlive(desc) then
-            if desc:GetAttribute("BossId") or desc:GetAttribute("BossRarityIndex") or string.find(string.lower(desc.Name), "boss") then
-                table.insert(bossScanCache.xmasBosses, desc)
-            end
-        end
-    end
+	local xmasGym = workspace:FindFirstChild("ChristmasGym")
+	local scanRoot = xmasGym or workspace
+	for _, desc in ipairs(scanRoot:GetDescendants()) do
+		if desc:IsA("Model") and matchesChristmasBossOption(desc, "Auto (Nearest)") then
+			table.insert(bossScanCache.xmasBosses, desc)
+		end
+	end
 end
 
 local function findActiveBoss()
-    scanWorkspaceBosses(false)
-    return bossScanCache.arenaBoss
+	scanWorkspaceBosses(false)
+	return bossScanCache.arenaBoss
 end
 
 local function findChristmasBossByOption(optionName)
-    if not optionName or optionName == "None" then return nil end
-    scanWorkspaceBosses(false)
-    local origin = Vector3.zero
-    local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-    if hrp then origin = hrp.Position end
-    local best, bestDist = nil, math.huge
-    for _, m in ipairs(bossScanCache.xmasBosses) do
-        if matchesChristmasBossOption(m, optionName) then
-            local p = getBossPart(m)
-            local d = p and (p.Position - origin).Magnitude or 0
-            if d < bestDist then bestDist = d; best = m end
-        end
-    end
-    return best
+	if not optionName or optionName == "None" then return nil end
+	scanWorkspaceBosses(false)
+	local origin = Vector3.zero
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	if hrp then origin = hrp.Position end
+	local best, bestDist = nil, math.huge
+	for _, m in ipairs(bossScanCache.xmasBosses) do
+		if matchesChristmasBossOption(m, optionName) then
+			local p = getBossPart(m)
+			local d = p and (p.Position - origin).Magnitude or 0
+			if d < bestDist then bestDist = d; best = m end
+		end
+	end
+	return best
 end
 
 local function findActiveChristmasBoss()
-    local now = os.clock()
-    if pendingSlotSwitchTarget and pendingSlotSwitchClock > 0 then
-        local rem = pendingSlotSwitchClock - now
-        if rem > 0 then return nil, activeBossSlot, rem end
-        activeBossSlot = pendingSlotSwitchTarget
-        pendingSlotSwitchTarget, pendingSlotSwitchClock = nil, 0
-    end
-    if activeBossSlot == 1 then
-        local b1 = findChristmasBossByOption(selectedChristmasBoss)
-        if b1 then return b1, 1, 0 end
-        if secondBossEnabled and selectedSecondChristmasBoss ~= "None" and lastEngagedXmasBossName == nil then
-            local b2 = findChristmasBossByOption(selectedSecondChristmasBoss)
-            if b2 then activeBossSlot = 2; return b2, 2, 0 end
-        end
-        return nil, 1, 0
-    end
+	local now = os.clock()
+	if pendingSlotSwitchTarget and pendingSlotSwitchClock > 0 then
+		local rem = pendingSlotSwitchClock - now
+		if rem > 0 then return nil, activeBossSlot, rem end
+		activeBossSlot = pendingSlotSwitchTarget
+		pendingSlotSwitchTarget, pendingSlotSwitchClock = nil, 0
+	end
+	if activeBossSlot == 1 then
+		local b1 = findChristmasBossByOption(selectedChristmasBoss)
+		if b1 then return b1, 1, 0 end
+		if isSecondBossActive() and lastEngagedXmasBossName == nil then
+			local b2 = findChristmasBossByOption(selectedSecondChristmasBoss)
+			if b2 then activeBossSlot = 2; return b2, 2, 0 end
+		end
+		return nil, 1, 0
+	else
+		if isSecondBossActive() then
+			local b2 = findChristmasBossByOption(selectedSecondChristmasBoss)
+			if b2 then return b2, 2, 0 end
+		end
+		if lastEngagedXmasBossName == nil then
+			local b1 = findChristmasBossByOption(selectedChristmasBoss)
+			if b1 then activeBossSlot = 1; return b1, 1, 0 end
+			activeBossSlot = 1
+		end
+		return nil, 2, 0
+	end
 end
 
--- Acción de ataque
+local function findChristmasChestTarget(bossNameHint)
+	local markers = workspace:FindFirstChild("ChristmasGym") and workspace.ChristmasGym:FindFirstChild("Markers")
+	local hint = string.lower(tostring(bossNameHint or ""))
+	if markers and hint ~= "" then
+		local mapped = christmasChestMarkerByBoss[hint]
+		if not mapped then
+			for k, v in pairs(christmasChestMarkerByBoss) do
+				if string.find(hint, k, 1, true) then mapped = v; break end
+			end
+		end
+		if mapped then
+			local m = markers:FindFirstChild(mapped, true)
+			if m and (m:IsA("BasePart") or m:IsA("Model")) then return m end
+		end
+	end
+	return workspace:FindFirstChild("BossChest")
+end
+
+-- Pushups + Cofre
+local pushupsNeedsEquip = false
+local function equipPushupsIfNeeded()
+	if not alwaysEquipPushupsEnabled or scriptDestroyed then return end
+	pcall(function()
+		local char = lp.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not hum or hum.Health <= 0 then return end
+		if char:FindFirstChild("Pushups") then pushupsNeedsEquip = false; return end
+		local bpTool = lp:FindFirstChild("Backpack") and lp.Backpack:FindFirstChild("Pushups")
+		if bpTool and bpTool:IsA("Tool") then
+			hum:EquipTool(bpTool)
+			pushupsNeedsEquip = false
+		end
+	end)
+end
+
+local function claimChestAtTarget(chestObj)
+	if not chestObj or not chestObj.Parent then return end
+	applyNoCollisionToChests()
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	local pos = chestObj:GetPivot().Position + Vector3.new(0, 4, 0)
+	for _ = 1, 3 do
+		if scriptDestroyed or not xmasAutoBossEnabled then break end
+		pcall(function()
+			hrp.CFrame = CFrame.new(pos)
+			for _, desc in ipairs(chestObj:GetDescendants()) do
+				if desc:IsA("ProximityPrompt") and desc.Enabled and typeof(fireproximityprompt) == "function" then
+					fireproximityprompt(desc)
+				elseif desc:IsA("ClickDetector") and typeof(fireclickdetector) == "function" then
+					fireclickdetector(desc)
+				end
+			end
+		end)
+		task.wait(0.25)
+	end
+	xmasClaimingChest = false
+	if alwaysEquipPushupsEnabled then
+		pushupsNeedsEquip = true
+		equipPushupsIfNeeded()
+	end
+end
+
 local function executePunch()
-    pcall(function()
-        local punchEvent = lp:FindFirstChild("Punch") or replicatedStorage:FindFirstChild("Punch")
-        if punchEvent and punchEvent:IsA("RemoteEvent") then punchEvent:FireServer() end
-        local char = lp.Character
-        if char then
-            for _, t in ipairs(char:GetChildren()) do
-                if t:IsA("Tool") and string.find(string.lower(t.Name), "punch", 1, true) then t:Activate() end
-            end
-        end
-    end)
+	pcall(function()
+		local punchEvent = lp:FindFirstChild("Punch") or replicatedStorage:FindFirstChild("Punch")
+		if punchEvent and punchEvent:IsA("RemoteEvent") then punchEvent:FireServer() end
+		local char = lp.Character
+		if char then
+			for _, t in ipairs(char:GetChildren()) do
+				if t:IsA("Tool") and string.find(string.lower(t.Name), "punch", 1, true) then t:Activate() end
+			end
+		end
+	end)
 end
 
--- Controles de UI
-bossTab:AddSwitch("Auto Boss", function(s)
-    autoBossEnabled = s
-    if bossTpConnection then bossTpConnection:Disconnect(); bossTpConnection = nil end
-    if not s then activeBossTarget = nil; setLabelIfChanged(bossStatusLabel, "bStat", "Boss: Off"); return end
-
-    bossTpConnection = trackConnection(runService.Heartbeat:Connect(function()
-        if not autoBossEnabled or scriptDestroyed then return end
-        if not activeBossTarget or not isBossAlive(activeBossTarget) then activeBossTarget = findActiveBoss() end
-        local part = activeBossTarget and getBossPart(activeBossTarget)
-        local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-        if part and hrp then
-            local targetPos = (part.CFrame * CFrame.new(0, 0, normalBossDistance)).Position
-            hrp.CFrame = CFrame.lookAt(targetPos, targetPos + part.CFrame.LookVector, Vector3.yAxis)
-        end
-    end))
-
-    trackThread(task.spawn(function()
-        while autoBossEnabled and not scriptDestroyed do
-            local b = findActiveBoss()
-            if b then
-                local _, _, hpTxt = readBossHP(b)
-                setLabelIfChanged(bossHpLabel, "bHp", "HP: " .. hpTxt)
-                setLabelIfChanged(bossStatusLabel, "bStat", "Atacando: " .. b.Name)
-                executePunch()
-            else
-                setLabelIfChanged(bossStatusLabel, "bStat", "Boss: Esperando...")
-            end
-            task.wait(0.3)
-        end
-    end))
+-- Tabs
+repRebirthTab:AddSwitch("Auto Rebirth (Silent)", function(s)
+	autoRebirthEnabled = s; updateRepRebirthStatus()
+	if s then
+		trackThread(task.spawn(function()
+			while autoRebirthEnabled and not scriptDestroyed do
+				pcall(function()
+					local r = replicatedStorage:FindFirstChild("rEvents") and (replicatedStorage.rEvents:FindFirstChild("rebirthRemote") or replicatedStorage.rEvents:FindFirstChild("rebirthEvent"))
+					if r and r:IsA("RemoteEvent") then r:FireServer("rebirthRequest") end
+				end)
+				task.wait(1.5)
+			end
+		end))
+	end
 end)
 
+repRebirthTab:AddSwitch("Always Equip Pushups", function(s)
+	alwaysEquipPushupsEnabled = s; pushupsNeedsEquip = s; updateRepRebirthStatus()
+	if s then
+		trackThread(task.spawn(function()
+			while alwaysEquipPushupsEnabled and not scriptDestroyed do
+				if pushupsNeedsEquip then equipPushupsIfNeeded() end
+				task.wait(0.35)
+			end
+		end))
+	end
+end)
+
+repRebirthTab:AddSwitch("Controlled Speed (Safe 60 Max)", function(s)
+	controlledSpeedEnabled = s
+	if s and repsPerSecond > 60 then repsPerSecond = 60 end
+end)
+
+repRebirthTab:AddSwitch("Fast Rep", function(s)
+	fastRepEnabled = s; updateRepRebirthStatus()
+	if s then
+		trackThread(task.spawn(function()
+			while fastRepEnabled and not scriptDestroyed do
+				pcall(function()
+					local char = lp.Character
+					if char and not flyEnabled then
+						for _, t in ipairs(char:GetChildren()) do if t:IsA("Tool") then t:Activate() end end
+						local me = lp:FindFirstChild("muscleEvent")
+						if me and me:IsA("RemoteEvent") then me:FireServer("rep") end
+					end
+				end)
+				task.wait(1 / math.clamp(repsPerSecond, 1, controlledSpeedEnabled and 60 or 1000))
+			end
+		end))
+	end
+end)
+
+bossTab:AddSwitch("Auto Boss", function(s)
+	autoBossEnabled = s
+	if bossTpConnection then bossTpConnection:Disconnect(); bossTpConnection = nil end
+	if not s then activeBossTarget = nil; setLabelIfChanged(bossStatusLabel, "bStat", "Boss: Off"); return end
+
+	bossTpConnection = trackConnection(runService.Heartbeat:Connect(function()
+		if not autoBossEnabled or scriptDestroyed then return end
+		if not activeBossTarget or not isBossAlive(activeBossTarget) then activeBossTarget = findActiveBoss() end
+		local part = activeBossTarget and getBossPart(activeBossTarget)
+		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if part and hrp then
+			local targetPos = (part.CFrame * CFrame.new(0, 0, normalBossDistance)).Position
+			hrp.CFrame = CFrame.lookAt(targetPos, targetPos + getFlatLook(part.CFrame), Vector3.yAxis)
+		end
+	end))
+
+	trackThread(task.spawn(function()
+		while autoBossEnabled and not scriptDestroyed do
+			local b = findActiveBoss()
+			if b then
+				local _, _, hpTxt = readBossHP(b)
+				setLabelIfChanged(bossHpLabel, "bHp", "HP: " .. hpTxt)
+				setLabelIfChanged(bossStatusLabel, "bStat", "Boss: " .. b.Name)
+				executePunch()
+			else
+				setLabelIfChanged(bossStatusLabel, "bStat", "Boss: Waiting...")
+			end
+			task.wait(0.2)
+		end
+	end))
+end)
+
+local xmasDropdown = xmasBossTab:AddDropdown("Select Christmas Boss", function(opt)
+	selectedChristmasBoss = tostring(opt or "Auto (Nearest)")
+	lastEngagedXmasBossName, lastEngagedXmasBossSlot, activeBossSlot = nil, 1, 1
+	pendingSlotSwitchTarget, pendingSlotSwitchClock = nil, 0
+	refreshSelectedBossesLabel()
+end)
+for _, o in ipairs(christmasBossOptions) do xmasDropdown:Add(o) end
+
+xmasBossTab:AddSwitch("Enable Second Boss", function(s)
+	secondBossEnabled = s; pendingSlotSwitchTarget, pendingSlotSwitchClock = nil, 0
+	if not s and activeBossSlot == 2 then activeBossSlot = 1 end
+	refreshSelectedBossesLabel()
+end)
+
+local xmasSecondDropdown = xmasBossTab:AddDropdown("Select Second Christmas Boss", function(opt)
+	selectedSecondChristmasBoss = tostring(opt or "None")
+	pendingSlotSwitchTarget, pendingSlotSwitchClock = nil, 0
+	if activeBossSlot == 2 and not isSecondBossActive() then activeBossSlot = 1 end
+	refreshSelectedBossesLabel()
+end)
+for _, o in ipairs(secondChristmasBossOptions) do xmasSecondDropdown:Add(o) end
+
+xmasBossTab:AddSwitch("NoClip Boss Chests", function(s)
+	chestNoClipEnabled = s
+	if s then applyNoCollisionToChests() else restoreChestCollisions() end
+end)
+
+xmasBossTab:AddSwitch("Auto Claim Boss Chest", function(s) xmasAutoClaimChestEnabled = s end)
+
+xmasBossTab:AddSwitch("Christmas Auto Boss", function(s)
+	xmasAutoBossEnabled = s
+	if xmasBossTpConnection then xmasBossTpConnection:Disconnect(); xmasBossTpConnection = nil end
+	xmasClaimingChest, lastEngagedXmasBossName, lastEngagedXmasBossSlot, activeBossSlot = false, nil, 1, 1
+	pendingSlotSwitchTarget, pendingSlotSwitchClock = nil, 0
+	if not s then setLabelIfChanged(xmasBossStatusLabel, "xStat", "Christmas Boss: Off"); return end
+
+	xmasBossTpConnection = trackConnection(runService.Heartbeat:Connect(function()
+		if not xmasAutoBossEnabled or xmasClaimingChest or scriptDestroyed then return end
+		local bossNow = findActiveChristmasBoss()
+		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if bossNow and hrp then
+			local cf, size = bossNow:GetBoundingBox()
+			local targetPos = Vector3.new(cf.Position.X, cf.Position.Y + (size.Y * 0.5) + xmasHeightAboveTop, cf.Position.Z)
+			hrp.CFrame = CFrame.lookAt(targetPos, cf.Position, Vector3.yAxis)
+		end
+	end))
+
+	trackThread(task.spawn(function()
+		while xmasAutoBossEnabled and not scriptDestroyed do
+			if not xmasClaimingChest then
+				local xBoss, slotUsed, rem = findActiveChristmasBoss()
+				if xBoss then
+					lastEngagedXmasBossName, lastEngagedXmasBossSlot = xBoss.Name, slotUsed
+					local _, _, hpTxt = readBossHP(xBoss)
+					setLabelIfChanged(xmasBossHpLabel, "xHp", "HP: " .. hpTxt)
+					setLabelIfChanged(xmasBossStatusLabel, "xStat", "Boss #" .. tostring(slotUsed) .. ": " .. xBoss.Name)
+					executePunch()
+				elseif lastEngagedXmasBossName then
+					xmasClaimingChest = true
+					local engagedName, engagedSlot = lastEngagedXmasBossName, lastEngagedXmasBossSlot
+					lastEngagedXmasBossName = nil
+					if xmasAutoClaimChestEnabled then
+						local chest = findChristmasChestTarget(engagedName)
+						if not chest then task.wait(0.5); chest = findChristmasChestTarget(engagedName) end
+						if chest then
+							setLabelIfChanged(xmasBossStatusLabel, "xStat", "Claiming Chest: " .. chest.Name)
+							claimChestAtTarget(chest)
+						else
+							xmasClaimingChest = false
+						end
+					else
+						xmasClaimingChest = false
+					end
+					if engagedSlot == 1 and isSecondBossActive() then
+						pendingSlotSwitchTarget = 2
+						pendingSlotSwitchClock = os.clock() + secondBossSwitchDelay
+					else
+						activeBossSlot = 1
+						pendingSlotSwitchTarget, pendingSlotSwitchClock = nil, 0
+					end
+				elseif rem and rem > 0 then
+					setLabelIfChanged(xmasBossStatusLabel, "xStat", string.format("Switching to 2nd Boss in %.1fs...", rem))
+				else
+					activeBossSlot = 1
+					setLabelIfChanged(xmasBossStatusLabel, "xStat", "Christmas Boss: Waiting...")
+				end
+			end
+			task.wait(0.2)
+		end
+	end))
+end)
+
+autoBuyTab:AddSwitch("Sugar Star Ascension Aura", function(s)
+	autoBuySugarStarAuraEnabled = s; updateAutoBuySummaryLabel()
+	if s then
+		trackThread(task.spawn(function() buySingleShopItem("SugarStarAscensionAura", "Sugar Star Ascension Aura", "Selected") end))
+	end
+end)
+
+autoBuyTab:AddSwitch("Festive Trait", function(s)
+	autoBuyFestiveTraitEnabled = s; updateAutoBuySummaryLabel()
+	if s then
+		trackThread(task.spawn(function() buySingleShopItem("FestiveTrait", "Festive Trait", "Selected") end))
+	end
+end)
+
+flyTab:AddButton("Fly", function() setFlyState(not flyEnabled) end)
+flySpeedLabel = flyTab:AddLabel("Fly Speed: 80 / 10000 | State: OFF")
+pcall(function()
+	flyTab:AddTextBox("Set Fly Speed (10 - 10000)", function(txt)
+		local n = tonumber(txt)
+		if n then
+			flySpeed = math.clamp(math.floor(n + 0.5), minFlySpeed, maxFlySpeed)
+			setFlyState(flyEnabled)
+		end
+	end)
+end)
 flyTab:AddSwitch("Lock Hub Position", function(s) setWindowLock(s) end)
 
--- Limpieza al cerrar
-flyTab:AddButton("Cerrar Script", function()
-    scriptDestroyed = true
-    autoBossEnabled = false
-    restoreChestCollisions()
-    for _, c in ipairs(activeConnections) do pcall(function() c:Disconnect() end) end
-    for _, t in ipairs(activeThreads) do pcall(function() task.cancel(t) end) end
-    pcall(function() if window and window.Destroy then window:Destroy() end end)
+flyTab:AddButton("Close Script", function()
+	scriptDestroyed = true
+	autoBossEnabled, xmasAutoBossEnabled, xmasClaimingChest, chestNoClipEnabled, flyEnabled, windowPositionLocked = false, false, false, false, false, false
+	if getgenv then getgenv()._ShockHubClosed = true end
+	for _, c in ipairs(activeConnections) do pcall(function() c:Disconnect() end) end
+	for _, t in ipairs(activeThreads) do pcall(function() task.cancel(t) end) end
+	stopFlyPhysicsOnly(); restoreChestCollisions()
+	pcall(function() if typeof(window) == "table" and typeof(window.Destroy) == "function" then window:Destroy() end end)
 end)
 
--- Bucle base de mantenimiento
+ensureTopBarTimerLabel()
+if chestNoClipEnabled then applyNoCollisionToChests() end
+
 trackThread(task.spawn(function()
-    while not scriptDestroyed do
-        enforceWindowLock()
-        if chestNoClipEnabled then applyNoCollisionToChests() end
-        scanWorkspaceBosses(false)
-        task.wait(0.5)
-    end
+	while not scriptDestroyed do
+		enforceWindowLock()
+		local mmss = formatSecondsToMMSS(getCandyShopRemainingSeconds())
+		setLabelIfChanged(candyShopTimerLabel, "shop", "Candy Cane Shop Reset: " .. mmss)
+		if topBarTimerLabel and topBarTimerLabel.Parent then
+			pcall(function() topBarTimerLabel.Text = mmss end)
+		end
+		if chestNoClipEnabled then applyNoCollisionToChests() end
+		scanWorkspaceBosses(false)
+		task.wait(0.5)
+	end
 end))
