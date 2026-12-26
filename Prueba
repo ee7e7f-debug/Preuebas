@@ -1,4 +1,9 @@
--- Servicios necesarios
+if getgenv then
+	if getgenv()._ShockHubClosed then return end
+	if getgenv()._ShockHubRunning then return end
+	getgenv()._ShockHubRunning = true
+end
+
 local players = game:GetService("Players")
 local replicatedStorage = game:GetService("ReplicatedStorage")
 local workspace = game:GetService("Workspace")
@@ -8,42 +13,25 @@ local guiService = game:GetService("GuiService")
 local userInputService = game:GetService("UserInputService")
 local virtualUser = game:GetService("VirtualUser")
 local teleportService = game:GetService("TeleportService")
-local httpService = game:GetService("HttpService")
-local lp = players.LocalPlayer
 
--- Auto-ejecución al cambiar de servidor mediante URL raw
+local lp = players.LocalPlayer
+if not lp then
+	players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	lp = players.LocalPlayer
+end
+
 local rawScriptUrl = "https://raw.githubusercontent.com/ee7e7f-debug/Script-/refs/heads/main/Script"
 local autoQueueOnTeleportEnabled = true
 local queuedForTeleport = false
-local selfSourceCode = nil
 
-pcall(function()
-	if typeof(debug) == "table" and typeof(debug.info) == "function" and typeof(readfile) == "function" then
-		local src = debug.info(1, "s")
-		if typeof(src) == "string" and #src > 20 and not string.find(src, "^%[") then
-			local okRead, content = pcall(readfile, src)
-			if okRead and typeof(content) == "string" and #content > 50 then
-				selfSourceCode = content
-			end
-		end
-	end
-end)
-
-if getgenv then
-	getgenv()._ShockHubClosed = false
-end
-
--- Variables de reconexión, server hop y recovery
 local autoRejoinEnabled = false
-local antiRecoveryEnabled = true
 local rejoinInProgress = false
-local serverHopInProgress = false
 local lastSafeCFrame = nil
 local scriptDestroyed = false
 local activeConnections = {}
 local activeThreads = {}
 local createdGuis = {}
-local hubTrackedInstances = {}
+local originalChestCollideStates = {}
 
 local function trackConnection(conn)
 	if conn then table.insert(activeConnections, conn) end
@@ -55,64 +43,24 @@ local function trackThread(th)
 	return th
 end
 
-local function getGuiRoots()
-	local roots = {}
-	pcall(function()
-		local pg = lp:FindFirstChild("PlayerGui")
-		if pg then table.insert(roots, pg) end
-	end)
-	pcall(function()
-		if coreGui then table.insert(roots, coreGui) end
-	end)
-	return roots
-end
-
-local function getExtraGuiContainers()
-	local containers = {}
-	local fnList = {}
-	if typeof(gethui) == "function" then table.insert(fnList, gethui) end
-	if typeof(gethiddenui) == "function" then table.insert(fnList, gethiddenui) end
-	if typeof(get_hidden_gui) == "function" then table.insert(fnList, get_hidden_gui) end
-
-	for _, fn in ipairs(fnList) do
-		pcall(function()
-			local res = fn()
-			if typeof(res) == "Instance" then
-				table.insert(containers, res)
-			elseif typeof(res) == "table" then
-				for _, item in ipairs(res) do
-					if typeof(item) == "Instance" then table.insert(containers, item) end
-				end
-			end
-		end)
-	end
-	return containers
-end
-
-local function getAllGuiRoots()
-	local roots = getGuiRoots()
-	for _, extra in ipairs(getExtraGuiContainers()) do
-		table.insert(roots, extra)
-	end
-	return roots
-end
-
 local function getQueueTeleportFunction()
-	for _, fn in ipairs({
+	local candidates = {
+		rawget(_G, "queue_on_teleport"),
 		queue_on_teleport,
 		queueonteleport,
 		syn and syn.queue_on_teleport,
 		fluxus and fluxus.queue_on_teleport,
 		krnl and krnl.queue_on_teleport,
-	}) do
-		if typeof(fn) == "function" then return fn end
+	}
+	for _, fn in ipairs(candidates) do
+		if type(fn) == "function" then return fn end
 	end
 	return nil
 end
 
 local function clearQueuedTeleportIfSupported()
 	pcall(function()
-		if typeof(clear_queue_on_teleport) == "function" then clear_queue_on_teleport() end
+		if type(clear_queue_on_teleport) == "function" then clear_queue_on_teleport() end
 	end)
 	pcall(function()
 		local qFn = getQueueTeleportFunction()
@@ -124,17 +72,12 @@ local function queueScriptForNextServer()
 	if not autoQueueOnTeleportEnabled or scriptDestroyed or queuedForTeleport then return end
 	if getgenv and getgenv()._ShockHubClosed then return end
 	local queueFn = getQueueTeleportFunction()
-	if not queueFn then return end
+	if type(queueFn) ~= "function" then return end
 
 	pcall(function()
-		if typeof(rawScriptUrl) == "string" and rawScriptUrl ~= "" then
-			local payload = 'if not (getgenv and getgenv()._ShockHubClosed) then loadstring(game:HttpGet("' .. rawScriptUrl .. '", true))() end'
-			queueFn(payload)
-			queuedForTeleport = true
-		elseif typeof(selfSourceCode) == "string" and #selfSourceCode > 50 then
-			queueFn("if not (getgenv and getgenv()._ShockHubClosed) then\n" .. selfSourceCode .. "\nend")
-			queuedForTeleport = true
-		end
+		local payload = 'pcall(function() if not (getgenv and getgenv()._ShockHubClosed) then loadstring(game:HttpGet("' .. rawScriptUrl .. '", true))() end end)'
+		queueFn(payload)
+		queuedForTeleport = true
 	end)
 end
 
@@ -149,12 +92,13 @@ pcall(function()
 	end))
 end)
 
--- Anti-AFK
 pcall(function()
 	trackConnection(lp.Idled:Connect(function()
 		if scriptDestroyed then return end
-		virtualUser:CaptureController()
-		virtualUser:ClickButton2(Vector2.new())
+		pcall(function()
+			virtualUser:CaptureController()
+			virtualUser:ClickButton2(Vector2.new())
+		end)
 	end))
 end)
 
@@ -183,22 +127,21 @@ pcall(function()
 end)
 
 -- =====================================================================
--- UI ESTILO HOHO HUB (OSCURA + BORDES ROJOS + BUSCADOR + 2 COLUMNAS)
+-- UI ESTILO HOHO HUB (NATIVA PARA DELTA)
 -- =====================================================================
 local function parentHubGui(screenGui)
 	local targetParent = nil
-	if typeof(gethui) == "function" then
+	if type(gethui) == "function" then
 		pcall(function() targetParent = gethui() end)
 	end
 	if not targetParent then
 		pcall(function() targetParent = coreGui end)
 	end
 	if not targetParent then
-		targetParent = lp:WaitForChild("PlayerGui")
+		targetParent = lp:FindFirstChild("PlayerGui") or lp:WaitForChild("PlayerGui", 10)
 	end
 	screenGui.Parent = targetParent
 	createdGuis[screenGui] = true
-	hubTrackedInstances[screenGui] = true
 end
 
 local function createHoHoHub(titleText)
@@ -216,35 +159,27 @@ local function createHoHoHub(titleText)
 	main.BorderSizePixel = 0
 	main.Active = true
 	main.Parent = gui
+	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
 
-	local mainCorner = Instance.new("UICorner")
-	mainCorner.CornerRadius = UDim.new(0, 8)
-	mainCorner.Parent = main
-
-	local mainStroke = Instance.new("UIStroke")
+	local mainStroke = Instance.new("UIStroke", main)
 	mainStroke.Color = Color3.fromRGB(185, 38, 48)
 	mainStroke.Thickness = 1.6
-	mainStroke.Parent = main
 
-	-- Top bar
 	local topBar = Instance.new("Frame")
 	topBar.Size = UDim2.new(1, 0, 0, 40)
 	topBar.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 	topBar.BorderSizePixel = 0
 	topBar.Parent = main
-
-	local topCorner = Instance.new("UICorner")
-	topCorner.CornerRadius = UDim.new(0, 8)
-	topCorner.Parent = topBar
+	Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 8)
 
 	local brand = Instance.new("TextLabel")
-	brand.Size = UDim2.new(0, 130, 1, 0)
+	brand.Size = UDim2.new(0, 160, 1, 0)
 	brand.Position = UDim2.new(0, 12, 0, 0)
 	brand.BackgroundTransparency = 1
 	brand.Text = titleText
 	brand.TextColor3 = Color3.fromRGB(235, 55, 68)
 	brand.Font = Enum.Font.GothamBlack
-	brand.TextSize = 16
+	brand.TextSize = 15
 	brand.TextXAlignment = Enum.TextXAlignment.Left
 	brand.Parent = topBar
 
@@ -271,10 +206,9 @@ local function createHoHoHub(titleText)
 	minimizeBtn.Parent = topBar
 	Instance.new("UICorner", minimizeBtn).CornerRadius = UDim.new(0, 5)
 
-	-- Dragging
 	do
 		local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
-		topBar.InputBegan:Connect(function(input)
+		trackConnection(topBar.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 				dragging = true
 				dragStart = input.Position
@@ -283,21 +217,20 @@ local function createHoHoHub(titleText)
 					if input.UserInputState == Enum.UserInputState.End then dragging = false end
 				end)
 			end
-		end)
-		topBar.InputChanged:Connect(function(input)
+		end))
+		trackConnection(topBar.InputChanged:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 				dragInput = input
 			end
-		end)
-		userInputService.InputChanged:Connect(function(input)
+		end))
+		trackConnection(userInputService.InputChanged:Connect(function(input)
 			if input == dragInput and dragging then
 				local delta = input.Position - dragStart
 				main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 			end
-		end)
+		end))
 	end
 
-	-- Barra de tabs + buscador
 	local navRow = Instance.new("Frame")
 	navRow.Size = UDim2.new(1, -16, 0, 32)
 	navRow.Position = UDim2.new(0, 8, 0, 46)
@@ -312,10 +245,9 @@ local function createHoHoHub(titleText)
 	tabHolder.AutomaticCanvasSize = Enum.AutomaticSize.X
 	tabHolder.Parent = navRow
 
-	local tabLayout = Instance.new("UIListLayout")
+	local tabLayout = Instance.new("UIListLayout", tabHolder)
 	tabLayout.FillDirection = Enum.FillDirection.Horizontal
 	tabLayout.Padding = UDim.new(0, 6)
-	tabLayout.Parent = tabHolder
 
 	local searchBox = Instance.new("TextBox")
 	searchBox.Size = UDim2.new(0.36, 0, 1, 0)
@@ -342,31 +274,26 @@ local function createHoHoHub(titleText)
 	body.Parent = main
 
 	local minimized = false
-	minimizeBtn.MouseButton1Click:Connect(function()
+	trackConnection(minimizeBtn.MouseButton1Click:Connect(function()
 		minimized = not minimized
 		navRow.Visible = not minimized
 		body.Visible = not minimized
 		main.Size = minimized and UDim2.new(0, 560, 0, 40) or UDim2.new(0, 560, 0, 340)
 		minimizeBtn.Text = minimized and "+" or "-"
-	end)
+	end))
 
 	local pages = {}
-	local tabButtons = {}
 	local api = { Gui = gui, Main = main, TimerBadge = timerBadge }
 
 	local function applySearchFilter()
 		local q = string.lower(searchBox.Text or "")
-		for _, page in pairs(pages) do
+		for _, page in ipairs(pages) do
 			for _, item in ipairs(page.Items) do
-				if q == "" or string.find(string.lower(item.SearchText), q, 1, true) then
-					item.Frame.Visible = true
-				else
-					item.Frame.Visible = false
-				end
+				item.Frame.Visible = (q == "" or string.find(string.lower(item.SearchText), q, 1, true) ~= nil)
 			end
 		end
 	end
-	searchBox:GetPropertyChangedSignal("Text"):Connect(applySearchFilter)
+	trackConnection(searchBox:GetPropertyChangedSignal("Text"):Connect(applySearchFilter))
 
 	function api:AddTab(name)
 		local btn = Instance.new("TextButton")
@@ -390,15 +317,13 @@ local function createHoHoHub(titleText)
 		page.Visible = false
 		page.Parent = body
 
-		local grid = Instance.new("UIGridLayout")
+		local grid = Instance.new("UIGridLayout", page)
 		grid.CellSize = UDim2.new(0.49, 0, 0, 44)
 		grid.CellPadding = UDim2.new(0.02, 0, 0, 8)
 		grid.SortOrder = Enum.SortOrder.LayoutOrder
-		grid.Parent = page
 
 		local pageData = { Frame = page, Button = btn, Items = {} }
 		table.insert(pages, pageData)
-		table.insert(tabButtons, btn)
 
 		local function selectTab()
 			for _, p in ipairs(pages) do
@@ -408,7 +333,7 @@ local function createHoHoHub(titleText)
 			end
 		end
 
-		btn.MouseButton1Click:Connect(selectTab)
+		trackConnection(btn.MouseButton1Click:Connect(selectTab))
 		if #pages == 1 then selectTab() end
 
 		local tabApi = {}
@@ -439,10 +364,14 @@ local function createHoHoHub(titleText)
 			lbl.TextWrapped = true
 			lbl.TextXAlignment = Enum.TextXAlignment.Left
 			lbl.Parent = card
+
 			local wrapper = {}
-			function wrapper:SetText(t) lbl.Text = t end
-			getmetatable(wrapper).__newindex = function(_, k, v) if k == "Text" then lbl.Text = v end end
-			return setmetatable(wrapper, { __newindex = function(_, k, v) if k == "Text" then lbl.Text = v end end })
+			function wrapper:SetText(t) lbl.Text = tostring(t) end
+			return setmetatable(wrapper, {
+				__newindex = function(_, k, v)
+					if k == "Text" then lbl.Text = tostring(v) end
+				end
+			})
 		end
 
 		function tabApi:AddSwitch(text, callback)
@@ -478,10 +407,10 @@ local function createHoHoHub(titleText)
 				box.Text = state and "✓" or ""
 				box.TextColor3 = Color3.fromRGB(255, 255, 255)
 				stroke.Color = state and Color3.fromRGB(215, 50, 62) or Color3.fromRGB(90, 26, 32)
-				if callback then callback(state) end
+				if callback then task.spawn(pcall, callback, state) end
 			end
 
-			box.MouseButton1Click:Connect(function() setState(not state) end)
+			trackConnection(box.MouseButton1Click:Connect(function() setState(not state) end))
 			return { Set = setState }
 		end
 
@@ -497,7 +426,9 @@ local function createHoHoHub(titleText)
 			btn.TextSize = 12
 			btn.Parent = card
 			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
-			btn.MouseButton1Click:Connect(function() if callback then callback() end end)
+			trackConnection(btn.MouseButton1Click:Connect(function()
+				if callback then task.spawn(pcall, callback) end
+			end))
 			return btn
 		end
 
@@ -514,7 +445,9 @@ local function createHoHoHub(titleText)
 			tb.TextSize = 11
 			tb.Parent = card
 			Instance.new("UICorner", tb).CornerRadius = UDim.new(0, 5)
-			tb.FocusLost:Connect(function() if callback then callback(tb.Text) end end)
+			trackConnection(tb.FocusLost:Connect(function()
+				if callback then task.spawn(pcall, callback, tb.Text) end
+			end))
 			return tb
 		end
 
@@ -547,13 +480,13 @@ local function createHoHoHub(titleText)
 			cycleBtn.Parent = card
 			Instance.new("UICorner", cycleBtn).CornerRadius = UDim.new(0, 5)
 
-			cycleBtn.MouseButton1Click:Connect(function()
+			trackConnection(cycleBtn.MouseButton1Click:Connect(function()
 				if #options == 0 then return end
 				idx = (idx % #options) + 1
 				local chosen = options[idx]
 				cycleBtn.Text = chosen
-				if callback then callback(chosen) end
-			end)
+				if callback then task.spawn(pcall, callback, chosen) end
+			end))
 
 			return {
 				Add = function(_, opt)
@@ -567,7 +500,7 @@ local function createHoHoHub(titleText)
 	end
 
 	function api:Destroy()
-		gui:Destroy()
+		pcall(function() gui:Destroy() end)
 	end
 
 	return api
@@ -582,7 +515,6 @@ local autoBuyTab = window:AddTab("Auto Buy")
 local repRebirthTab = window:AddTab("Farm & Rebirth")
 local flyTab = window:AddTab("Fly")
 
--- Variables de control
 local autoRebirthEnabled = false
 local fastRepEnabled = false
 local alwaysEquipPushupsEnabled = false
@@ -596,7 +528,6 @@ local bossTpConnection = nil
 local activeBossTarget = nil
 local normalBossDistance, stompDodgeDistance, stompDodgeDuration = 10, 300, 3
 local dodgeEndClock, lastTriggeredStompKey = 0, nil
-local punchHitboxMultiplier, expandedPunchParts = 4.5, {}
 
 local xmasAutoBossEnabled = false
 local xmasAutoClaimChestEnabled = true
@@ -613,7 +544,6 @@ local secondBossEnabled = false
 local activeBossSlot = 1
 local secondBossSwitchDelay = 3
 local pendingSlotSwitchTarget, pendingSlotSwitchClock = nil, 0
-local originalChestCollideStates = {}
 
 local CANDY_SHOP_CYCLE_SECONDS = 1200
 local anchorShopSeconds, anchorShopClock, lastReadShopSeconds, previousRemainingShopSeconds = nil, nil, nil, nil
@@ -641,7 +571,6 @@ local christmasChestMarkerByBoss = {
 }
 local chestPartKeywords = { "chest", "crate", "vault", "strongbox", "gingerbreadhouse", "reward", "loot", "drop" }
 
--- Labels
 local bossStatusLabel = bossTab:AddLabel("Boss: Waiting...")
 local bossHpLabel = bossTab:AddLabel("HP: -- / --")
 local candyShopTimerLabel = xmasBossTab:AddLabel("Candy Cane Shop Reset: --:--")
@@ -677,15 +606,14 @@ local function updateRepRebirthStatus()
 		.. " | Pushups: " .. (alwaysEquipPushupsEnabled and "ON" or "OFF")
 end
 
--- Candy Cane Shop Timer & Auto Buy
 local function formatSecondsToMMSS(sec)
-	if typeof(sec) ~= "number" or sec < 0 then return "--:--" end
+	if type(sec) ~= "number" or sec < 0 then return "--:--" end
 	local clamped = math.max(0, math.floor(sec + 0.5))
 	return string.format("%02d:%02d", math.floor(clamped / 60), clamped % 60)
 end
 
 local function parseTimerToSeconds(text)
-	if typeof(text) ~= "string" then return nil end
+	if type(text) ~= "string" then return nil end
 	local h, m, s = text:match("(%d+):(%d+):(%d+)")
 	if h and m and s then return (tonumber(h) * 3600) + (tonumber(m) * 60) + tonumber(s) end
 	local mm, ss = text:match("(%d+):(%d+)")
@@ -713,7 +641,7 @@ end
 
 local function getServerTwentyMinRemainingSeconds()
 	local ok, serverTime = pcall(function() return workspace:GetServerTimeNow() end)
-	if ok and typeof(serverTime) == "number" and serverTime > 0 then
+	if ok and type(serverTime) == "number" and serverTime > 0 then
 		local rem = CANDY_SHOP_CYCLE_SECONDS - (math.floor(serverTime) % CANDY_SHOP_CYCLE_SECONDS)
 		return rem <= 0 and CANDY_SHOP_CYCLE_SECONDS or rem
 	end
@@ -722,19 +650,10 @@ end
 
 local function fireGuiButtonReliable(btn)
 	if not btn or not btn:IsA("GuiButton") then return end
-	if typeof(firesignal) == "function" then
+	if type(firesignal) == "function" then
 		pcall(function() firesignal(btn.MouseButton1Down) end)
 		pcall(function() firesignal(btn.MouseButton1Click) end)
 		pcall(function() firesignal(btn.Activated) end)
-	end
-	if typeof(getconnections) == "function" then
-		for _, signal in ipairs({ btn.MouseButton1Down, btn.MouseButton1Click, btn.Activated }) do
-			pcall(function()
-				for _, conn in ipairs(getconnections(signal)) do
-					if conn.Function then pcall(conn.Function) end
-				end
-			end)
-		end
 	end
 end
 
@@ -831,7 +750,6 @@ local function updateCandyShopTimerUI()
 	if topBarTimerLabel and topBarTimerLabel.Parent then topBarTimerLabel.Text = mmss end
 end
 
--- NoClip Cofres
 local function isChestRelatedName(nameStr)
 	local lower = string.lower(tostring(nameStr or ""))
 	for _, kw in ipairs(chestPartKeywords) do
@@ -875,7 +793,6 @@ local function restoreChestCollisions()
 	end
 end
 
--- Fly
 local flySpeedLabel = nil
 local function getFlatLook(cf)
 	local lv = cf and cf.LookVector or Vector3.new(0, 0, -1)
@@ -936,7 +853,7 @@ local function setFlyState(enabled)
 	local bv = Instance.new("BodyVelocity"); bv.Name = "UtilityHubFlyVel"; bv.MaxForce = Vector3.new(1e8, 1e8, 1e8); bv.Velocity = Vector3.zero; bv.Parent = hrp; flyBodyVelocity = bv
 	local bg = Instance.new("BodyGyro"); bg.Name = "UtilityHubFlyGyro"; bg.MaxTorque = Vector3.new(1e8, 1e8, 1e8); bg.P = 1e4; bg.D = 500; bg.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + getFlatLook(hrp.CFrame), Vector3.yAxis); bg.Parent = hrp; flyBodyGyro = bg
 
-	flyConnection = runService.RenderStepped:Connect(function()
+	flyConnection = trackConnection(runService.RenderStepped:Connect(function()
 		if not flyEnabled or scriptDestroyed then return end
 		local c = lp.Character
 		local h = c and c:FindFirstChild("HumanoidRootPart")
@@ -960,10 +877,9 @@ local function setFlyState(enabled)
 		flyBodyVelocity.Velocity = vel
 		flyBodyGyro.CFrame = CFrame.lookAt(h.Position, h.Position + flatLook, Vector3.yAxis)
 		lastSafeCFrame = h.CFrame
-	end)
+	end))
 end
 
--- Bosses / Combate / Pushups / Rebirth (conservado de tu script)
 local function isExcludedModel(model)
 	if not model or players:GetPlayerFromCharacter(model) then return true end
 	local fullLower = string.lower(model:GetFullName() or "")
@@ -989,7 +905,7 @@ local function getBossPart(model)
 end
 
 local function formatCompactStat(num)
-	if typeof(num) ~= "number" or num ~= num then return "--" end
+	if type(num) ~= "number" or num ~= num then return "--" end
 	local absNum = math.abs(num)
 	local sign = num < 0 and "-" or ""
 	if absNum >= 1e12 then return string.format("%s%.2fT", sign, absNum / 1e12) end
@@ -1144,9 +1060,9 @@ local function claimChestAtTarget(chestObj, shouldEquipAfter)
 			for _, root in ipairs({ workspace:FindFirstChild("ChristmasGym"), workspace:FindFirstChild("BossChest") }) do
 				if root then
 					for _, desc in ipairs(root:GetDescendants()) do
-						if desc:IsA("ProximityPrompt") and desc.Enabled and typeof(fireproximityprompt) == "function" then
+						if desc:IsA("ProximityPrompt") and desc.Enabled and type(fireproximityprompt) == "function" then
 							fireproximityprompt(desc)
-						elseif desc:IsA("ClickDetector") and typeof(fireclickdetector) == "function" then
+						elseif desc:IsA("ClickDetector") and type(fireclickdetector) == "function" then
 							fireclickdetector(desc)
 						end
 					end
@@ -1169,7 +1085,7 @@ local function positionForBossCombat(model)
 	local now = os.clock()
 	local kind = model:GetAttribute("BossAttackKind")
 	local key = tostring(model) .. "|" .. tostring(model:GetAttribute("BossAttackSequence") or "") .. "|" .. tostring(model:GetAttribute("BossAttackImpactTime") or "")
-	if typeof(kind) == "string" and string.lower(kind) == "stomp" and key ~= lastTriggeredStompKey then
+	if type(kind) == "string" and string.lower(kind) == "stomp" and key ~= lastTriggeredStompKey then
 		lastTriggeredStompKey = key
 		dodgeEndClock = now + stompDodgeDuration
 	end
@@ -1224,7 +1140,6 @@ local function executeRebirthAttempt()
 	end)
 end
 
--- Controles de Tabs
 bossTab:AddSwitch("Auto Boss", function(state)
 	autoBossEnabled = state
 	if bossTpConnection then bossTpConnection:Disconnect(); bossTpConnection = nil end
@@ -1408,7 +1323,10 @@ flyTab:AddButton("Close Script", function()
 	fastRepEnabled = false
 	alwaysEquipPushupsEnabled = false
 	flyEnabled = false
-	if getgenv then getgenv()._ShockHubClosed = true end
+	if getgenv then
+		getgenv()._ShockHubClosed = true
+		getgenv()._ShockHubRunning = false
+	end
 	clearQueuedTeleportIfSupported()
 	cleanupFlyInstances()
 	restoreChestCollisions()
@@ -1417,7 +1335,6 @@ flyTab:AddButton("Close Script", function()
 	window:Destroy()
 end)
 
--- Loop principal de reloj + NoClip + HP
 trackThread(task.spawn(function()
 	while not scriptDestroyed do
 		updateCandyShopTimerUI()
